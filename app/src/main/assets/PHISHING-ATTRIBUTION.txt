@@ -1,0 +1,5 @@
+Source: https://github.com/Phishing-Database/Phishing.Database
+Feed: phishing-domains-ACTIVE.txt
+License: MIT. See PHISHING-LICENSE.txt.
+The bundled index contains SHA-256 hashes of lowercased domain names.
+A match represents a reported domain and may be inaccurate or outdated.

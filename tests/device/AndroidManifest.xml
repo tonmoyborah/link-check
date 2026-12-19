@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="in.linkcheck.app.smoke">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <instrumentation android:name=".SmokeRunner" android:targetPackage="in.linkcheck.app"
+        android:label="Link Check smoke tests" />
+    <application android:label="Link Check smoke tests" android:allowBackup="false" />
+</manifest>

@@ -1,0 +1,33 @@
+# Gradle and Android
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+*.apks
+*.dex
+*.class
+out/
+
+# Signing material
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+
+# Local tooling
+.idea/
+*.iml
+.vscode/
+.DS_Store
+__pycache__/
+*.pyc
+tests/.classes/
+node_modules/
+test-results/
+playwright-report/
+.env
+.env.*
+!.env.example

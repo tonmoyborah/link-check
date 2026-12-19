@@ -1,0 +1,13 @@
+{
+  "name": "linkcheck-browser-tests",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node extractor-unit.cjs && node review.cjs",
+    "test:unit": "node extractor-unit.cjs",
+    "test:browser": "node review.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.55.1"
+  }
+}
