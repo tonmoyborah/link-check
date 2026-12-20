@@ -9,6 +9,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
+import android.graphics.SweepGradient;
 import android.os.Build;
 import android.os.SystemClock;
 import android.view.View;
@@ -20,6 +21,7 @@ public final class AuroraArt extends View {
     private final Path inset = new Path();
     private final long start = SystemClock.uptimeMillis();
     private boolean active = true;
+    private boolean scanning;
     public AuroraArt(Context context) {
         super(context);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -33,6 +35,7 @@ public final class AuroraArt extends View {
         inset.lineTo(-23, -21); inset.close();
     }
     public void setActive(boolean value) { active = value; invalidate(); }
+    public void setScanning(boolean value) { scanning = value; invalidate(); }
     private void stroke(int color, float width) {
         p.setShader(null); p.setColor(color); p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(width); p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND);
@@ -56,6 +59,21 @@ public final class AuroraArt extends View {
             for (int y = -((int)h/2)+8; y < h/2-5; y+=12) {
                 p.setColor(0x345c8a9c); c.drawCircle(x, y, .7f, p);
             }
+        }
+        if (scanning) {
+            c.save();
+            float sweep = animate ? (SystemClock.uptimeMillis()-start)%2600 / 2600f : .2f;
+            c.rotate(sweep * 360);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(Color.WHITE);
+            p.setShader(new SweepGradient(0, 0,
+                    new int[]{0x555fffe8, 0x005fffe8, 0x005fffe8, 0x225fffe8, 0x555fffe8},
+                    new float[]{0f, .04f, .72f, .96f, 1f}));
+            c.drawCircle(0, 0, 64, p);
+            p.setShader(null);
+            stroke(0x997cfff0, 1f);
+            c.drawLine(32, 0, 64, 0, p);
+            c.restore();
         }
         stroke(0x4466b5c8, .8f);
         c.drawCircle(0, 0, 47, p); c.drawCircle(0, 0, 64, p);

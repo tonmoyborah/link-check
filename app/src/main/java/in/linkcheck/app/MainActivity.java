@@ -71,6 +71,8 @@ public final class MainActivity extends Activity {
     private Checker.Result addressResult;
     private boolean checking;
     private boolean reviewing;
+    private int scanStage;
+    private boolean animateResult;
     private boolean reviewed;
     private String reputation = "";
     private String history = "";
@@ -314,6 +316,8 @@ public final class MainActivity extends Activity {
         addressResult = result;
         final Checker.Result initialResult = result;
         checking = true;
+        scanStage = 0;
+        animateResult = false;
         reviewing = false;
         reviewed = false;
         reputation = "";
@@ -380,6 +384,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (ticket == generation && !isDestroyed()) {
                         reviewing = true;
+                        scanStage = 1;
                         render();
                     }
                 });
@@ -444,6 +449,8 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 try {
+                    scanStage = 2;
+                    if (!diagnostics) render();
                     log.event("BROWSER", "STARTED");
                     BrowserReview.start(this, pageData[0], pageData[1], evidence -> {
                         if (ticket != generation || isDestroyed()) return;
@@ -515,6 +522,7 @@ public final class MainActivity extends Activity {
                     "भुगतान या कोड साझा करने से पहले आधिकारिक ऐप में पुष्टि करें।"), "", "");
         }
         log.event("FINAL", resultCode(result));
+        animateResult = !diagnostics;
         render();
     }
 
@@ -613,10 +621,6 @@ public final class MainActivity extends Activity {
         hero.addView(new AuroraArt(this), new LinearLayout.LayoutParams(width(), dp(132)));
         LinearLayout copy = column();
         pad(copy, 20, 0, 20, 20);
-        TextView eyebrow = text(tr("LINK SCANNER", "लिंक स्कैनर"), 11, TEAL, true);
-        eyebrow.setLetterSpacing(.14f);
-        add(copy, eyebrow);
-        space(copy, 5);
         TextView title = text(tr("Check a link with confidence.", "लिंक जाँचें, फिर खोलें।"), 27, INK, true);
         title.setIncludeFontPadding(false);
         add(copy, title);
@@ -629,8 +633,6 @@ public final class MainActivity extends Activity {
         form.setBackground(shape(WHITE, 22, LINE));
         pad(form, 18, 16, 18, 16);
         add(form, text(tr("Link address", "लिंक का पता"), 20, INK, true));
-        space(form, 3);
-        add(form, text(tr("Paste a link or enter it below.", "लिंक पेस्ट करें या नीचे लिखें।"), 14, MUTED, false));
         space(form, 10);
         input = new EditText(this);
         input.setTextSize(16);
@@ -692,12 +694,6 @@ public final class MainActivity extends Activity {
         add(page, text(tr("Recent scan stages and outcomes. Link addresses and shared text are excluded.",
                 "हाल की जाँच के चरण और परिणाम। लिंक के पते और साझा टेक्स्ट शामिल नहीं हैं।"), 17, MUTED, false));
         space(page, 12);
-        TextView report = text(ScanLog.report(this), 15, INK, false);
-        report.setTypeface(Typeface.MONOSPACE);
-        report.setTextIsSelectable(true);
-        report.setBackground(shape(WHITE, 16, LINE));
-        pad(report, 14, 14, 14, 14);
-        add(page, report);
         space(page, 12);
         addButton(page, tr("Copy log", "लॉग कॉपी करें"), false, () -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -713,6 +709,13 @@ public final class MainActivity extends Activity {
         });
         space(page, 8);
         addButton(page, tr("Back", "वापस"), true, this::closeDiagnostics);
+        space(page, 12);
+        TextView report = text(ScanLog.report(this), 15, INK, false);
+        report.setTypeface(Typeface.MONOSPACE);
+        report.setTextIsSelectable(true);
+        report.setBackground(shape(WHITE, 16, LINE));
+        pad(report, 14, 14, 14, 14);
+        add(page, report);
     }
 
     @Override public void onBackPressed() {
@@ -778,9 +781,69 @@ public final class MainActivity extends Activity {
         addButton(page, tr("Enter a link", "लिंक दर्ज करें"), true, () -> home(""));
     }
 
+    private void addSiteAddress() {
+        LinearLayout site = column();
+        site.setBackground(shape(WHITE, 18, LINE));
+        pad(site, 16, 12, 16, 12);
+        add(site, text(tr("Site address", "साइट का पता"), 14, MUTED, true));
+        TextView hostname = text(host(selected), 20, INK, true);
+        hostname.setTextDirection(View.TEXT_DIRECTION_LTR);
+        hostname.setSingleLine(true);
+        hostname.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        add(site, hostname);
+        add(page, site);
+    }
+
+    private void renderScanning() {
+        LinearLayout card = column();
+        GradientDrawable surface = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xff19344a, 0xff17273c, 0xff19233d});
+        surface.setCornerRadius(dp(24));
+        surface.setStroke(dp(1), 0xff37536a);
+        card.setBackground(surface);
+        card.setClipToOutline(true);
+        AuroraArt radar = new AuroraArt(this);
+        radar.setScanning(true);
+        card.addView(radar, new LinearLayout.LayoutParams(width(), dp(132)));
+        LinearLayout copy = column();
+        pad(copy, 20, 0, 20, 20);
+        String status = scanStage == 0 ? tr("Checking address…", "पते की जाँच हो रही है…")
+                : scanStage == 1 ? tr("Fetching public page…", "सार्वजनिक पेज लाया जा रहा है…")
+                : tr("Reading public page…", "सार्वजनिक पेज पढ़ा जा रहा है…");
+        TextView label = text(status, 23, INK, true);
+        label.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(copy, label);
+        space(copy, 5);
+        add(copy, text(tr("Checking the shared information…", "साझा की गई जानकारी की जाँच हो रही है…"), 15, MUTED, false));
+        add(card, copy);
+        add(page, card);
+        space(page, 18);
+        addSiteAddress();
+        space(page, 18);
+        if (targets.size() > 1) {
+            addButton(page, tr("Choose another link", "दूसरा लिंक चुनें"), false, () -> {
+                cancelWork();
+                selected = -1;
+                result = null;
+                checking = false;
+                selectionScreen = true;
+                render();
+            });
+            space(page, 8);
+        }
+        addButton(page, tr("Check another link", "दूसरा लिंक जाँचें"), false, () -> home(""));
+        space(page, 8);
+        addButton(page, tr("Diagnostics", "निदान लॉग"), false, this::openDiagnostics);
+    }
+
     private void renderResult() {
         if (selected < 0 || selected >= targets.size()) { home(""); return; }
         String level = result == null ? "UNKNOWN" : result.level;
+        boolean warning = "STOP".equals(level) || "SUSPICIOUS".equals(level) || "INVALID".equals(level);
+        if (checking && !warning) {
+            renderScanning();
+            return;
+        }
         int tone = "MATCH".equals(level) && checking ? MUTED : "STOP".equals(level) ? RED : "SUSPICIOUS".equals(level) ? AMBER : "MATCH".equals(level) ? MATCH : MUTED;
         int light = "MATCH".equals(level) && checking ? WHITE : "STOP".equals(level) ? RED_BG : "SUSPICIOUS".equals(level) ? AMBER_BG : "MATCH".equals(level) || "REVIEWED".equals(level) ? PALE : WHITE;
         String icon = "MATCH".equals(level) && checking ? "INFO" : "STOP".equals(level) ? "STOP" : "SUSPICIOUS".equals(level) ? "WARN" : "MATCH".equals(level) || "REVIEWED".equals(level) ? "CHECK" : "INFO";
@@ -793,17 +856,16 @@ public final class MainActivity extends Activity {
         space(card, 8);
         add(card, text(result == null ? tr("The check could not finish.", "जाँच पूरी नहीं हो पाई।") : result.reason, 17, INK, false));
         add(page, card);
+        if (animateResult && !checking) {
+            animateResult = false;
+            if (android.os.Build.VERSION.SDK_INT < 26 || android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                card.setAlpha(0f);
+                card.setTranslationY(dp(10));
+                card.animate().alpha(1f).translationY(0f).setDuration(280).start();
+            }
+        }
         space(page, 18);
-        LinearLayout site = column();
-        site.setBackground(shape(WHITE, 18, LINE));
-        pad(site, 16, 12, 16, 12);
-        add(site, text(tr("Site address", "साइट का पता"), 14, MUTED, true));
-        TextView hostname = text(host(selected), 20, INK, true);
-        hostname.setTextDirection(View.TEXT_DIRECTION_LTR);
-        hostname.setSingleLine(true);
-        hostname.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        add(site, hostname);
-        add(page, site);
+        addSiteAddress();
         space(page, 18);
         add(page, text(tr("What to do next", "अब क्या करें"), 21, INK, true));
         space(page, 4);

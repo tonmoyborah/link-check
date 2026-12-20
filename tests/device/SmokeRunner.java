@@ -97,10 +97,10 @@ public final class SmokeRunner extends Instrumentation {
         return false;
     }
 
-    private boolean hasReviewHost() {
+    private boolean hasReviewHost(String host) {
         final boolean[] found = {false};
         runOnMainSync(() -> found[0] = hasLine(activity.getWindow().getDecorView(),
-                "Page reviewed at www.ycombinator.com"));
+                "Page reviewed at " + host));
         return found[0];
     }
 
@@ -116,11 +116,11 @@ public final class SmokeRunner extends Instrumentation {
     // This is deliberately a real share and public HTTPS fetch. The review label
     // is emitted only after the fetched HTML has passed through BrowserReview
     // and Investigator. Do not substitute the fixture for this check.
-    private void expectPublicReview() {
+    private void expectPublicReview(String host) {
         long end = SystemClock.uptimeMillis() + 150000;
         while (SystemClock.uptimeMillis() < end) {
             boolean reviewedTitle = has("No warning signs found");
-            boolean reviewedHost = hasReviewHost();
+            boolean reviewedHost = hasReviewHost(host);
             if (reviewedTitle && reviewedHost && !has("Checking the shared information…")
                     && !has("Reviewing the public page…")) {
                 checks++;
@@ -131,9 +131,9 @@ public final class SmokeRunner extends Instrumentation {
         // Report only fixed labels and booleans. Never dump arbitrary page
         // content, shared text, URLs, or account information.
         String[] labels = {
-            "Site address", "www.ycombinator.com", "No warning signs found", "Public content reviewed",
+            "Site address", host, "No warning signs found", "Public content reviewed",
             "Public page redirected", "Page review incomplete",
-            "Page reviewed at www.ycombinator.com", "Page reviewed at ycombinator.com",
+            "Page reviewed at " + host, "Page reviewed at ycombinator.com",
             "Public page unavailable, ineligible, or timed out.",
             "Browser review unavailable or timed out.", "Browser review unavailable.",
             "Checking the shared information…", "Reviewing the public page…",
@@ -149,6 +149,22 @@ public final class SmokeRunner extends Instrumentation {
         }
         throw new AssertionError("Live share review did not finish as REVIEWED. Visible known states: "
                 + (states.length() == 0 ? "none" : states.toString()));
+    }
+
+    // Each marker and address is a fixed test case. Never print fetched content.
+    private void liveShare(String address, String host, String marker) throws Exception {
+        Intent live = new Intent(Intent.ACTION_SEND);
+        live.setType("text/plain");
+        live.putExtra(Intent.EXTRA_TEXT, address);
+        launch(live);
+        expect("Site address");
+        expect(host);
+        expectPublicReview(host);
+        checkLiveDiagnostics();
+        runOnMainSync(() -> activity.finish());
+        Bundle progress = new Bundle();
+        progress.putString("stream", "\n" + marker + "\n");
+        sendStatus(0, progress);
     }
 
     private void click(String text) {
@@ -333,18 +349,15 @@ public final class SmokeRunner extends Instrumentation {
             browserFixture();
             runOnMainSync(() -> activity.finish());
 
-            Intent live = new Intent(Intent.ACTION_SEND);
             Bundle progress = new Bundle();
             progress.putString("stream", "\nChecking live public share review (network required)\n");
             sendStatus(0, progress);
-            live.setType("text/plain");
-            live.putExtra(Intent.EXTRA_TEXT, "https://www.ycombinator.com/");
-            launch(live);
-            expect("Site address");
-            expect("www.ycombinator.com");
-            expectPublicReview();
-            checkLiveDiagnostics();
-            runOnMainSync(() -> activity.finish());
+            liveShare("https://www.ycombinator.com/", "www.ycombinator.com",
+                    "LINKCHECK_LIVE_YC_HOME_OK");
+            liveShare("https://news.ycombinator.com/item?id=8863", "news.ycombinator.com",
+                    "LINKCHECK_LIVE_HN_ITEM_OK");
+            liveShare("https://www.ycombinator.com/companies/stripe", "www.ycombinator.com",
+                    "LINKCHECK_LIVE_YC_STRIPE_OK");
 
             checkPrivateDiagnostics();
             checkLogBounds();
