@@ -14,6 +14,17 @@ public final class PageEvidenceTest {
         check(PageCheck.permitted("https://x.com/example/status/123?s=20").toString()
             .equals("https://x.com/example/status/123"));
         check(PageCheck.permitted("https://twitter.com/example/status/123").getHost().equals("twitter.com"));
+        check(PageCheck.permitted("https://news.ycombinator.com/item?id=40123456&utm_source=search").toString()
+            .equals("https://news.ycombinator.com/item?id=40123456"));
+        check(PageCheck.permitted("https://news.ycombinator.com/item?utm_source=search&id=42").toString()
+            .equals("https://news.ycombinator.com/item?id=42"));
+        check(PageCheck.eligible("https://www.ycombinator.com/"));
+        check(!PageCheck.eligible("https://news.ycombinator.com/item?id=42&id=43"));
+        check(!PageCheck.eligible("https://news.ycombinator.com/item?id=secret"));
+        check(!PageCheck.eligible("https://example.org/item?id=42"));
+        check(!PageCheck.eligible("https://news.ycombinator.com/item?id=42&token=secret"));
+        check(PageCheck.inspect("https://127.0.0.1/", false).detail.contains("privacy"));
+        check(PageCheck.inspect("https://127.0.0.1/", true).detail.contains("निजता"));
         try {
             PageCheck.permitted("https://example.org/reset?token=private");
             throw new AssertionError("Private URL accepted");
@@ -46,6 +57,13 @@ public final class PageEvidenceTest {
             .equals("https://example.org/rooms"));
         check(PageCheck.obtain("https://127.0.0.1/") == null);
         byte[] html = "<title>Example</title>".getBytes(StandardCharsets.UTF_8);
+        check(java.util.Arrays.equals(html, PageCheck.readBody(
+            new PageCheck.LengthInput(new ByteArrayInputStream("<title>Example</title>extra".getBytes(StandardCharsets.UTF_8)), html.length),
+            "", "", Long.MAX_VALUE)));
+        try {
+            PageCheck.readBody(new PageCheck.LengthInput(new ByteArrayInputStream(html), html.length + 1), "", "", Long.MAX_VALUE);
+            throw new AssertionError("Truncated response accepted");
+        } catch (java.io.IOException expected) { count++; }
         ByteArrayOutputStream compressed = new ByteArrayOutputStream();
         try (GZIPOutputStream gzip = new GZIPOutputStream(compressed)) { gzip.write(html); }
         ByteArrayOutputStream chunked = new ByteArrayOutputStream();

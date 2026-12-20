@@ -136,7 +136,7 @@ public final class Investigator {
                     || lower(target).startsWith("whatsapp://send");
                 if (label.startsWith("https://") || label.startsWith("http://")) {
                     String shown = host(label);
-                    if (!shown.isEmpty() && !dest.isEmpty() && !shown.equals(dest)) deceptive = true;
+                    if (!shown.isEmpty() && !dest.isEmpty() && !sameHost(shown, dest)) deceptive = true;
                 }
             }
             if (credentials && external) return result("SUSPICIOUS", hi,
@@ -235,8 +235,11 @@ public final class Investigator {
                 "Confirm the recipient through an independently obtained official contact.",
                 "स्वतंत्र रूप से प्राप्त आधिकारिक संपर्क से प्राप्तकर्ता की पुष्टि करें।");
             if (e.optBoolean("dynamicShell", false) || originalHost.isEmpty() || under(h, "x.com") || under(h, "twitter.com") ||
-                text.trim().length() < 80 || credentials || has(content, "enable javascript", "access denied",
-                "checking your browser", "log in to", "sign in to", "captcha")) return incomplete(hi);
+                text.trim().length() < 80 || credentials ||
+                has(heading, "enable javascript", "access denied", "checking your browser", "log in to", "sign in to", "captcha") ||
+                (text.trim().length() < 300 && (has(text, "enable javascript", "access denied",
+                "checking your browser", "captcha") || text.trim().startsWith("log in to")
+                || text.trim().startsWith("sign in to")))) return incomplete(hi);
             if (!originalHost.equals(h)) return result("REVIEWED", hi,
                 "Public page redirected", "सार्वजनिक पेज का पता बदला",
                 "The page redirected to a different host. Visible content was checked for selected warning signs.",

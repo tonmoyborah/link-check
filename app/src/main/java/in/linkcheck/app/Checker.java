@@ -212,6 +212,8 @@ public final class Checker {
     /** Identifies a published platform host only. User posts remain unverified. */
     public static String platform(String host) {
         String h = lower(host);
+        if (h.equals("ycombinator.com") || h.equals("www.ycombinator.com")) return "Y Combinator";
+        if (h.equals("news.ycombinator.com")) return "Hacker News";
         String[][] platforms = {
             {"x.com", "X"}, {"twitter.com", "X"}, {"instagram.com", "Instagram"},
             {"facebook.com", "Facebook"}, {"youtube.com", "YouTube"},
@@ -228,7 +230,8 @@ public final class Checker {
         String[][] brands = {
             {"x.com", "X"}, {"twitter.com", "X"}, {"instagram.com", "Instagram"},
             {"facebook.com", "Facebook"}, {"youtube.com", "YouTube"},
-            {"linkedin.com", "LinkedIn"}, {"reddit.com", "Reddit"}
+            {"linkedin.com", "LinkedIn"}, {"reddit.com", "Reddit"},
+            {"ycombinator.com", "Hacker News"}
         };
         for (String[] brand : brands) {
             if (host.startsWith(brand[0] + ".") || host.contains("." + brand[0] + "."))

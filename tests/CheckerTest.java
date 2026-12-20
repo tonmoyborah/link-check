@@ -90,6 +90,25 @@ public final class CheckerTest {
         check("missing host is invalid", hasLevel(quick("https://"), "INVALID"));
         check("unsolicited APK is stopped or warned", hasLevel(quick("https://one.example/app.apk"), "STOP", "SUSPICIOUS"));
         check("ordinary new site not accused", hasLevel(deep(a, a), "UNKNOWN"));
+        String[][] hackerNews = {
+            {"https://ycombinator.com/", "Y Combinator"},
+            {"https://www.ycombinator.com/", "Y Combinator"},
+            {"https://news.ycombinator.com/item?id=123", "Hacker News"},
+            {"https://NEWS.YCOMBINATOR.COM/", "Hacker News"}
+        };
+        for (String[] pair : hackerNews) {
+            Checker.Result en = quick(pair[0]);
+            Checker.Result hiPlatform = Checker.quick(pair[0], true);
+            check("platform match " + pair[0], hasLevel(en, "MATCH") && en.reason.contains(pair[1])
+                && en.reason.contains("unverified"));
+            check("Hindi platform caution " + pair[0], hasLevel(hiPlatform, "MATCH")
+                && hiPlatform.reason.contains(pair[1]) && devanagari(hiPlatform.advice));
+        }
+        String[] untrustedHn = {"http://news.ycombinator.com/", "https://news.ycombinator.com:8443/",
+            "https://other.ycombinator.com/", "https://www.news.ycombinator.com/",
+            "https://news.ycombinator.com.evil.example/", "https://ycombinator.com.evil.example/",
+            "https://news.ycombinator.com@evil.example/", "https://evil.example/news.ycombinator.com"};
+        for (String link : untrustedHn) check("untrusted HN address " + link, neverMatches(link));
         Checker.Result hi = Checker.deep(a, "होटल की जानकारी " + a, true);
         check("Hindi result uses Devanagari", valid(hi) && devanagari(hi.title + hi.reason + hi.advice));
         // A warning quoted in an article should not be treated as a direct instruction.

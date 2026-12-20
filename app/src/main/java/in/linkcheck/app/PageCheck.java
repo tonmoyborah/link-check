@@ -25,6 +25,11 @@ public final class PageCheck {
         Future<InetAddress[]> future = DNS.submit(() -> InetAddress.getAllByName(host));
         try {
             return future.get(Math.min(remaining, 3000000000L), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            throw new IOException("DNS timeout", e);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof UnknownHostException) throw (UnknownHostException)e.getCause();
+            throw new IOException("DNS failed", e);
         } finally {
             future.cancel(true);
             DNS.purge();
@@ -77,9 +82,18 @@ public final class PageCheck {
     static URI permitted(String s) throws Exception {
         URI u = new URI(s);
         String h = u.getHost();
+        String query = u.getRawQuery();
+        String publicId = null;
+        if ("news.ycombinator.com".equalsIgnoreCase(h) && "/item".equals(u.getRawPath()) && query != null && query.length() <= 512) {
+            for (String part : query.split("&", -1)) {
+                if (part.matches("id=[0-9]{1,20}") && publicId == null) publicId = part;
+                else if (!part.matches("(?:s|t|ref_src|ref_url|utm_source|utm_medium|utm_campaign)=[a-zA-Z0-9_-]{1,100}"))
+                    throw new IOException("Private or unsupported URL");
+            }
+        }
         if (!"https".equalsIgnoreCase(u.getScheme()) || h == null || h.length() > 253 ||
             u.getRawUserInfo() != null || (u.getPort() != -1 && u.getPort() != 443) ||
-            (u.getRawQuery() != null && (u.getRawQuery().length() > 512 || !u.getRawQuery().matches("(?:(?:s|t|ref_src|ref_url|utm_source|utm_medium|utm_campaign)=[a-zA-Z0-9_-]{1,100})(?:&(?:s|t|ref_src|ref_url|utm_source|utm_medium|utm_campaign)=[a-zA-Z0-9_-]{1,100}){0,8}"))) || u.getRawFragment() != null ||
+            (query != null && publicId == null && (query.length() > 512 || !query.matches("(?:(?:s|t|ref_src|ref_url|utm_source|utm_medium|utm_campaign)=[a-zA-Z0-9_-]{1,100})(?:&(?:s|t|ref_src|ref_url|utm_source|utm_medium|utm_campaign)=[a-zA-Z0-9_-]{1,100}){0,8}"))) || u.getRawFragment() != null ||
             !h.matches("[A-Za-z0-9.-]+") || h.indexOf('.') < 0 ||
             h.matches("[0-9.]+") || h.toLowerCase(Locale.ROOT).matches(".*\\.(localhost|local|internal|test|example|invalid|onion)$"))
             throw new IOException("Private or unsupported URL");
@@ -99,7 +113,7 @@ public final class PageCheck {
                 (!post && (action || identifier)))
                 throw new IOException("Private path");
         }
-        return new URI("https", null, h, -1, u.getPath(), null, null);
+        return new URI("https", null, h, -1, u.getPath(), publicId, null);
     }
     public static boolean eligible(String link) {
         try {
@@ -118,6 +132,29 @@ public final class PageCheck {
             out.write(c);
         }
         throw new EOFException();
+    }
+    private static final class HttpFailure extends IOException {
+        final int status;
+        HttpFailure(int status) { super("HTTP " + status); this.status = status; }
+    }
+    static final class LengthInput extends FilterInputStream {
+        private long remaining;
+        LengthInput(InputStream in, long length) { super(in); remaining = length; }
+        @Override public int read() throws IOException {
+            if (remaining == 0) return -1;
+            int n = in.read();
+            if (n < 0) throw new EOFException();
+            remaining--;
+            return n;
+        }
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            if (len == 0) return 0;
+            if (remaining == 0) return -1;
+            int n = in.read(b, off, (int)Math.min(remaining, len));
+            if (n < 0) throw new EOFException();
+            remaining -= n;
+            return n;
+        }
     }
     private static String[] fetch(String link) throws Exception {
         URI uri = permitted(link);
@@ -144,12 +181,14 @@ public final class PageCheck {
                     tls.startHandshake();
                     String path = uri.getRawPath();
                     if (path == null || path.isEmpty()) path = "/";
+                    if (uri.getRawQuery() != null) path += "?" + uri.getRawQuery();
                     tls.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: " + host +
                         "\r\nAccept: text/html,application/xhtml+xml;q=0.9\r\nAccept-Encoding: gzip\r\nUser-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 LinkCheck/0.3\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                     // Bound slow headers and response bytes, including chunk framing.
                     InputStream in = new BoundedInput(tls.getInputStream(), deadline, 1100000);
                     String status = line(in);
                     String location = "", type = "", encoding = "", transfer = "";
+                    long length = -1;
                     int headers = 0;
                     while (true) {
                         if (System.nanoTime() > deadline) throw new IOException("Timeout");
@@ -162,15 +201,29 @@ public final class PageCheck {
                         if (lower.startsWith("content-type:")) type = lower;
                         if (lower.startsWith("transfer-encoding:")) transfer = lower.substring(18).trim();
                         if (lower.startsWith("content-encoding:")) encoding = lower.substring(17).trim();
+                        if (lower.startsWith("content-length:")) {
+                            try {
+                                long value = Long.parseLong(lower.substring(15).trim());
+                                if (value < 0 || (length != -1 && length != value)) throw new IOException("Invalid content length");
+                                length = value;
+                            } catch (NumberFormatException e) { throw new IOException("Invalid content length", e); }
+                        }
                     }
                     if (status.matches("HTTP/1\\.[01] 30[12378](?: .*)?") && !location.isEmpty()) {
                         uri = permitted(uri.resolve(location).toString());
                         continue;
                     }
-                    if (!status.matches("HTTP/1\\.[01] 200(?: .*)?") ||
-                        !(type.matches("content-type:\\s*text/html(?:\\s*;.*)?") ||
+                    Matcher code = Pattern.compile("HTTP/1\\.[01] ([0-9]{3})(?: .*)?").matcher(status);
+                    if (!code.matches()) throw new IOException("Invalid HTTP status");
+                    int responseCode = Integer.parseInt(code.group(1));
+                    if (responseCode != 200) throw new HttpFailure(responseCode);
+                    if (!(type.matches("content-type:\\s*text/html(?:\\s*;.*)?") ||
                           type.matches("content-type:\\s*application/xhtml\\+xml(?:\\s*;.*)?")))
-                        throw new IOException("Unsupported response");
+                        throw new IOException("Unsupported content type");
+                    if (transfer.isEmpty() && length >= 0) {
+                        if (length > 1100000) throw new IOException("Response too large");
+                        in = new LengthInput(in, length);
+                    }
                     byte[] body = readBody(in, transfer, encoding, deadline);
                     return new String[] {uri.toString(), new String(body, StandardCharsets.UTF_8)};
                 }
@@ -206,14 +259,59 @@ public final class PageCheck {
         byte[] buf = new byte[4096];
         int count;
         while ((count = in.read(buf)) != -1) {
-            if (System.nanoTime() > deadline || body.size() + count > 1048576) throw new IOException("Response limit");
+            if (System.nanoTime() > deadline) throw new IOException("Timeout");
+            if (body.size() + count > 1048576) throw new IOException("Response too large");
             body.write(buf, 0, count);
         }
         return body.toByteArray();
     }
     /** Returns the final public URL and bounded HTML, or null when retrieval fails. */
     public static String[] obtain(String link) {
-        try { return fetch(link); } catch (Exception ignored) { return null; }
+        return inspect(link, false).data;
+    }
+    public static final class Outcome {
+        public final String[] data;
+        public final String detail;
+        Outcome(String[] data, String detail) { this.data = data; this.detail = detail; }
+    }
+    private static String localized(boolean hi, String english, String hindi) {
+        return hi ? hindi : english;
+    }
+    /** Inspect a public page and provide a localized explanation when it cannot be read. */
+    public static Outcome inspect(String link, boolean hindi) {
+        try {
+            permitted(link);
+        } catch (Exception e) {
+            return new Outcome(null, localized(hindi, "Skipped for privacy or unsupported URL.",
+                "निजता या असमर्थित URL के कारण जाँच छोड़ी गई।"));
+        }
+        try {
+            return new Outcome(fetch(link), localized(hindi, "Public HTML retrieved.", "सार्वजनिक HTML प्राप्त हुआ।"));
+        } catch (Exception e) {
+            String message = e.getMessage() == null ? "" : e.getMessage();
+            String detail;
+            if (e instanceof HttpFailure) {
+                int status = ((HttpFailure)e).status;
+                detail = localized(hindi, "Server returned HTTP " + status + ".", "सर्वर ने HTTP " + status + " लौटाया।");
+            } else if (e instanceof UnknownHostException || message.equals("No address") || message.equals("No public IPv4 address")) {
+                detail = localized(hindi, "DNS could not resolve a public address.", "DNS से सार्वजनिक पता नहीं मिला।");
+            } else if (e instanceof SSLException) {
+                detail = localized(hindi, "TLS connection or certificate verification failed.", "TLS कनेक्शन या प्रमाणपत्र सत्यापन विफल हुआ।");
+            } else if (e instanceof SocketTimeoutException || message.contains("Timeout") || message.contains("timeout")) {
+                detail = localized(hindi, "The page check timed out.", "पेज की जाँच का समय समाप्त हुआ।");
+            } else if (message.contains("too large")) {
+                detail = localized(hindi, "The response exceeded the size limit.", "जवाब निर्धारित आकार से बड़ा था।");
+            } else if (message.equals("Restricted address") || message.equals("Private or unsupported URL") || message.equals("Private path")) {
+                detail = localized(hindi, "Skipped a private or unsupported destination.", "निजी या असमर्थित गंतव्य छोड़ा गया।");
+            } else if (message.equals("Unsupported content type")) {
+                detail = localized(hindi, "The server did not return an HTML page.", "सर्वर ने HTML पेज नहीं लौटाया।");
+            } else if (message.equals("Too many redirects")) {
+                detail = localized(hindi, "The page redirected too many times.", "पेज बहुत बार रीडायरेक्ट हुआ।");
+            } else {
+                detail = localized(hindi, "The public page could not be retrieved.", "सार्वजनिक पेज प्राप्त नहीं हो सका।");
+            }
+            return new Outcome(null, detail);
+        }
     }
     static Checker.Result analyze(String host, String html, boolean hi) {
         String markup = html.toLowerCase(Locale.ROOT)
@@ -262,7 +360,10 @@ public final class PageCheck {
     }
     public static Checker.Result check(String link, boolean hindi) {
         try {
-            String[] content = fetch(link);
+            Outcome outcome = inspect(link, hindi);
+            String[] content = outcome.data;
+            if (content == null) return result("UNKNOWN", hindi, "Page check unavailable", "पेज की जाँच उपलब्ध नहीं",
+                outcome.detail, outcome.detail);
             return analyze(new URI(content[0]).getHost(), content[1], hindi);
         } catch (Exception ignored) {
             return result("UNKNOWN", hindi, "Page check unavailable", "पेज की जाँच उपलब्ध नहीं",

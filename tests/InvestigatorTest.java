@@ -24,6 +24,9 @@ public final class InvestigatorTest {
         check("https://example.org/", "{\"text\":\"Never share your OTP. This is a security guide for all customers using banking services online.\"}", "REVIEWED", false);
         check("https://example.org/", "{\"text\":\"Send your OTP to our agent.\"}", "STOP", false);
         check("https://example.org/", "{\"text\":\"Enable JavaScript to continue\"}", "INCOMPLETE", false);
+        check("https://example.org/", "{\"title\":\"Account access\",\"headings\":[\"Sign in to your account\"],\"text\":\"Sign in to your account to continue to the member dashboard and view your saved preferences and activity.\"}", "INCOMPLETE", false);
+        check("https://example.org/", "{\"title\":\"Community news\",\"text\":\"A new article describes how users sign in to their accounts and manage their preferences. The full report covers changes to the service this year.\"}", "REVIEWED", false);
+        check("https://example.org/", "{\"text\":\"The public directory lists community resources and service information for everyone interested in learning more about this project.\",\"links\":[{\"label\":\"https://example.org/\",\"href\":\"https://www.example.org/\"}]}", "REVIEWED", false);
         check("https://payment.example/", "{\"title\":\"Urgent payment\",\"text\":\"Pay your deposit Send payment via WhatsApp now. WhatsApp payment\",\"links\":[{\"href\":\"https://wa.me/919999999999\",\"label\":\"WhatsApp payment\"}]}", "SUSPICIOUS", false);
         check("https://rooms.example/", "{\"title\":\"Hotel booking\",\"text\":\"Pay your token to confirm the room.\",\"links\":[{\"href\":\"whatsapp://send?phone=919999999999\"}]}", "SUSPICIOUS", false);
         check("https://rooms.example/", "{\"text\":\"Pay your deposit to confirm the room booking.\",\"links\":[{\"href\":\"upi://pay?pa=example\"}]}", "SUSPICIOUS", false);

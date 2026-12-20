@@ -64,6 +64,45 @@ public final class SmokeRunner extends Instrumentation {
         return found[0];
     }
 
+    private boolean contains(View v, String text) {
+        if (v instanceof TextView && ((TextView) v).getText().toString().contains(text)) return true;
+        if (v instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) v;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (contains(group.getChildAt(i), text)) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasPart(String text) {
+        final boolean[] found = {false};
+        runOnMainSync(() -> found[0] = contains(activity.getWindow().getDecorView(), text));
+        return found[0];
+    }
+
+    private boolean hasLine(View v, String text) {
+        if (v instanceof TextView) {
+            for (String line : ((TextView) v).getText().toString().split("\\n")) {
+                if (line.equals(text)) return true;
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) v;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (hasLine(group.getChildAt(i), text)) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasReviewHost() {
+        final boolean[] found = {false};
+        runOnMainSync(() -> found[0] = hasLine(activity.getWindow().getDecorView(),
+                "Page reviewed at www.ycombinator.com"));
+        return found[0];
+    }
+
     private void expect(String text) {
         long end = SystemClock.uptimeMillis() + 10000;
         while (SystemClock.uptimeMillis() < end) {
@@ -71,6 +110,44 @@ public final class SmokeRunner extends Instrumentation {
             SystemClock.sleep(100);
         }
         throw new AssertionError("Missing UI text: " + text);
+    }
+
+    // This is deliberately a real share and public HTTPS fetch. The review label
+    // is emitted only after the fetched HTML has passed through BrowserReview
+    // and Investigator. Do not substitute the fixture for this check.
+    private void expectPublicReview() {
+        long end = SystemClock.uptimeMillis() + 150000;
+        while (SystemClock.uptimeMillis() < end) {
+            boolean reviewedTitle = has("No warning signs found");
+            boolean reviewedHost = hasReviewHost();
+            if (reviewedTitle && reviewedHost && !has("Checking the shared information…")
+                    && !has("Reviewing the public page…")) {
+                checks++;
+                return;
+            }
+            SystemClock.sleep(250);
+        }
+        // Report only fixed labels and booleans. Never dump arbitrary page
+        // content, shared text, URLs, or account information.
+        String[] labels = {
+            "Site address", "www.ycombinator.com", "No warning signs found", "Public content reviewed",
+            "Public page redirected", "Page review incomplete",
+            "Page reviewed at www.ycombinator.com", "Page reviewed at ycombinator.com",
+            "Public page unavailable, ineligible, or timed out.",
+            "Browser review unavailable or timed out.", "Browser review unavailable.",
+            "Checking the shared information…", "Reviewing the public page…",
+            "Phishing feed · Listed", "Phishing feed · Current check unavailable",
+            "Phishing feed · No matching entry"
+        };
+        StringBuilder states = new StringBuilder();
+        for (String label : labels) {
+            if (hasPart(label)) {
+                if (states.length() > 0) states.append(" | ");
+                states.append(label);
+            }
+        }
+        throw new AssertionError("Live share review did not finish as REVIEWED. Visible known states: "
+                + (states.length() == 0 ? "none" : states.toString()));
     }
 
     private void click(String text) {
@@ -170,6 +247,18 @@ public final class SmokeRunner extends Instrumentation {
             expect("Don’t install this file");
             expect("Site address");
             browserFixture();
+            runOnMainSync(() -> activity.finish());
+
+            Intent live = new Intent(Intent.ACTION_SEND);
+            Bundle progress = new Bundle();
+            progress.putString("stream", "\nChecking live public share review (network required)\n");
+            sendStatus(0, progress);
+            live.setType("text/plain");
+            live.putExtra(Intent.EXTRA_TEXT, "https://www.ycombinator.com/");
+            launch(live);
+            expect("Site address");
+            expect("www.ycombinator.com");
+            expectPublicReview();
             runOnMainSync(() -> activity.finish());
 
             Intent empty = new Intent(Intent.ACTION_SEND);

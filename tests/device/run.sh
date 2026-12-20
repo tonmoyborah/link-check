@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Requires a booted, unlocked Android device/emulator and SDK Build Tools 35.
+# Requires a booted, unlocked Android device/emulator, SDK Build Tools 35,
+# and outbound DNS and HTTPS access to www.ycombinator.com.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 SDK=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
@@ -45,5 +46,7 @@ fi
 "$ADB" install -r "$TMP/test.apk"
 "$ADB" shell pm clear in.linkcheck.app
 "$ADB" shell am instrument -w -r in.linkcheck.app.smoke/.SmokeRunner | tee "$TMP/result"
-grep -q 'LINKCHECK_SMOKE_OK:' "$TMP/result"
-! grep -q 'LINKCHECK_SMOKE_FAILED:' "$TMP/result"
+if ! grep -q 'LINKCHECK_SMOKE_OK:' "$TMP/result" || grep -q 'LINKCHECK_SMOKE_FAILED:' "$TMP/result"; then
+    echo "Device smoke test failed. Live review requires working device DNS and HTTPS." >&2
+    exit 1
+fi

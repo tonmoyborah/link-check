@@ -63,6 +63,7 @@ public final class MainActivity extends Activity {
     private String history = "";
     private String platform = "";
     private String pageEvidence = "";
+    private boolean destinationChanged;
     private boolean reviewAllowed;
     private boolean selectionScreen;
     private boolean inputScreen = true;
@@ -249,6 +250,7 @@ public final class MainActivity extends Activity {
         history = "";
         platform = "";
         pageEvidence = "";
+        destinationChanged = false;
         reviewAllowed = PageCheck.eligible(link);
         render();
         pending = worker.submit(() -> {
@@ -299,16 +301,24 @@ public final class MainActivity extends Activity {
                 || (localResult != null && "STOP".equals(localResult.level))
                 || ("STOP".equals(initialResult == null ? "" : initialResult.level));
             String[] obtained = null;
-            if (!blocked && PageCheck.eligible(link)) {
+            String inspectionDetail = "";
+            if (!blocked) {
                 runOnUiThread(() -> {
                     if (ticket == generation && !isDestroyed()) {
                         reviewing = true;
                         render();
                     }
                 });
-                try { obtained = PageCheck.obtain(link); } catch (RuntimeException ignored) { }
+                try {
+                    PageCheck.Outcome outcome = PageCheck.inspect(link, language);
+                    if (outcome != null) {
+                        obtained = outcome.data;
+                        inspectionDetail = outcome.detail == null ? "" : outcome.detail;
+                    }
+                } catch (RuntimeException ignored) { }
             }
             final String[] pageData = obtained;
+            final String inspectionFailure = inspectionDetail;
             Checker.Result redirected = null;
             if (pageData != null && pageData.length >= 2 && !pageData[0].equals(link)) {
                 try {
@@ -330,7 +340,10 @@ public final class MainActivity extends Activity {
                 if (ticket != generation || isFinishing() || isDestroyed()) return;
                 reputation = finalRep;
                 
-                platform = finalPlatform == null ? "" : finalPlatform;
+                destinationChanged = pageData != null && pageData.length >= 2 &&
+                        !Checker.displayHost(pageData[0]).equalsIgnoreCase(Checker.displayHost(link));
+                platform = !destinationChanged && addressResult != null && "MATCH".equals(addressResult.level)
+                        && finalPlatform != null ? finalPlatform : "";
                 if (localResult != null && (result == null ||
                         severity(localResult.level) >= severity(result.level))) result = localResult;
                 if ("HIT".equals(finalRep) || "STALE_HIT".equals(finalRep)) {
@@ -349,7 +362,7 @@ public final class MainActivity extends Activity {
                     }
                 }
                 if (pageData == null || pageData.length < 2) {
-                    finishReview(ticket, null, blocked ? tr("Public page inspection skipped due to a warning.", "चेतावनी के कारण सार्वजनिक पेज की जाँच छोड़ी गई।") : tr("Public page unavailable, ineligible, or timed out.", "सार्वजनिक पेज उपलब्ध नहीं है, जाँच योग्य नहीं है या समय समाप्त हुआ।"));
+                    finishReview(ticket, null, blocked ? tr("Public page inspection skipped due to a warning.", "चेतावनी के कारण सार्वजनिक पेज की जाँच छोड़ी गई।") : !inspectionFailure.isEmpty() ? inspectionFailure : tr("Public page inspection could not finish.", "सार्वजनिक पेज की जाँच पूरी नहीं हो सकी।"));
                     return;
                 }
                 try {
@@ -375,23 +388,32 @@ public final class MainActivity extends Activity {
 
     private void finishReview(int ticket, Checker.Result finding, String detail) {
         if (ticket != generation || isFinishing() || isDestroyed()) return;
+        if (finding != null && "INCOMPLETE".equals(finding.level)) {
+            detail = finding.reason;
+            finding = null;
+        }
         checking = false;
         reviewing = false;
         reviewed = true;
         pageEvidence = pageEvidence.isEmpty() ? detail : pageEvidence + "\n" + detail;
         if (finding != null) {
-            boolean warning = result != null && ("STOP".equals(result.level) || "SUSPICIOUS".equals(result.level));
+            boolean warning = result != null && ("STOP".equals(result.level) || "SUSPICIOUS".equals(result.level) || "INVALID".equals(result.level));
             if (warning) {
                 if (severity(finding.level) > severity(result.level)) {
                     pageEvidence += "\n" + result.reason;
                     result = finding;
                 } else if (!finding.reason.equals(result.reason)) pageEvidence += "\n" + finding.reason;
             } else {
-                result = finding;
+                result = "REVIEWED".equals(finding.level) ? new Checker.Result("REVIEWED",
+                        tr("No warning signs found", "कोई चेतावनी संकेत नहीं मिला"),
+                        tr("No warning signs were found in the inspected public content. Other content and individual posts may differ.",
+                           "जाँची गई सार्वजनिक सामग्री में कोई चेतावनी संकेत नहीं मिला। दूसरी सामग्री और अलग-अलग पोस्ट भिन्न हो सकती हैं।"),
+                        finding.advice, finding.officialUrl, finding.officialLabel) : finding;
             }
         } else if (result == null || (!"STOP".equals(result.level) && !"SUSPICIOUS".equals(result.level) && !"INVALID".equals(result.level))) {
-            result = new Checker.Result("INCOMPLETE", tr("Page verification incomplete", "पेज की जाँच अधूरी है"),
-                tr("The page could not be fully reviewed.", "पेज की पूरी जाँच नहीं हो सकी।"), tr("Confirm through the service's official app before paying or sharing codes.",
+            String recognized = platform;
+            result = new Checker.Result("INCOMPLETE", recognized.isEmpty() ? tr("Page verification incomplete", "पेज की जाँच अधूरी है") : tr(recognized + " address recognised", recognized + " का पता पहचाना गया"),
+                (recognized.isEmpty() ? "" : tr("Individual posts remain unverified. ", "अलग-अलग पोस्ट अपुष्ट हैं। ")) + detail, tr("Confirm through the service's official app before paying or sharing codes.",
                     "भुगतान या कोड साझा करने से पहले आधिकारिक ऐप में पुष्टि करें।"), "", "");
         }
         render();
@@ -619,7 +641,8 @@ public final class MainActivity extends Activity {
             space(page, 12);
             add(page, text(tr("Checking the shared information…", "साझा की गई जानकारी की जाँच हो रही है…"), 15, TEAL, true));
         }
-        if (addressResult != null && "MATCH".equals(addressResult.level) && (result == null || !"MATCH".equals(result.level))) {
+        if (!destinationChanged && !"REVIEWED".equals(level) && addressResult != null && "MATCH".equals(addressResult.level) && (result == null || !"MATCH".equals(result.level))
+                && !("INCOMPLETE".equals(level) && !platform.isEmpty())) {
             space(page, 10);
             String platformName = Checker.platform(host(selected));
             add(page, text(platformName.isEmpty() ? tr("Published address recognised · Page unverified", "प्रकाशित पता पहचाना गया · पेज अपुष्ट")
