@@ -13,6 +13,9 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.TextView;
 import java.lang.reflect.Proxy;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.InvocationTargetException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -125,6 +128,83 @@ public final class SmokeRunner extends Instrumentation {
         checks++;
     }
 
+    private void stage(String label) {
+        Bundle status = new Bundle();
+        status.putString("stream", "\nLINKCHECK_DIAGNOSTIC: " + label + "\n");
+        sendStatus(0, status);
+    }
+
+    private static Object field(Object owner, String name) throws Exception {
+        Field f = owner.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(owner);
+    }
+
+    // Restrict diagnostics to fixed labels. Exceptions can contain URLs or network details.
+    private String fetchFailure(Class<?> pageCheck, String link) {
+        try {
+            Method fetch = pageCheck.getDeclaredMethod("fetch", String.class);
+            fetch.setAccessible(true);
+            fetch.invoke(null, link);
+            return "FETCH_OK";
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause == null) return "FETCH_UNKNOWN";
+            String message = cause.getMessage();
+            if (cause instanceof java.net.UnknownHostException) return "FETCH_DNS";
+            if (cause instanceof java.util.concurrent.TimeoutException || cause instanceof java.net.SocketTimeoutException
+                    || "Timeout".equals(message)) return "FETCH_TIMEOUT";
+            if (cause instanceof javax.net.ssl.SSLException) return "FETCH_TLS";
+            if (cause instanceof java.net.ConnectException) return "FETCH_CONNECT";
+            if ("Unsupported response".equals(message)) return "FETCH_RESPONSE";
+            if ("Private or unsupported URL".equals(message) || "Private path".equals(message)
+                    || "Restricted address".equals(message)) return "FETCH_POLICY";
+            if (cause instanceof java.io.IOException) return "FETCH_IO";
+            return "FETCH_OTHER";
+        } catch (Exception ignored) {
+            return "FETCH_REFLECTION_ERROR";
+        }
+    }
+
+    private void realShare(String label, String link) throws Exception {
+        stage(label + "_START");
+        Class<?> pageCheck = activity.getClassLoader().loadClass("in.linkcheck.app.PageCheck");
+        boolean eligible = (Boolean) pageCheck.getMethod("eligible", String.class).invoke(null, link);
+        stage(label + (eligible ? "_ELIGIBLE" : "_INELIGIBLE"));
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType("text/plain");
+        share.putExtra(Intent.EXTRA_TEXT, link);
+        launch(share);
+        AtomicReference<String> terminal = new AtomicReference<>();
+        AtomicReference<Boolean> unavailable = new AtomicReference<>(false);
+        long end = SystemClock.uptimeMillis() + 90000;
+        while (SystemClock.uptimeMillis() < end && terminal.get() == null) {
+            runOnMainSync(() -> {
+                try {
+                    if ((Boolean) field(activity, "reviewed") && !(Boolean) field(activity, "checking")) {
+                        String detail = (String) field(activity, "pageEvidence");
+                        unavailable.set(detail != null && detail.contains("Public page unavailable"));
+                        Object result = field(activity, "result");
+                        String level = result == null ? "" : (String) field(result, "level");
+                        switch (level) {
+                            case "STOP": case "SUSPICIOUS": case "INVALID": case "MATCH":
+                            case "UNKNOWN": case "INCOMPLETE": case "REVIEWED": terminal.set(level); break;
+                            default: terminal.set("OTHER");
+                        }
+                    }
+                } catch (Exception ignored) { terminal.set("REFLECTION_ERROR"); }
+            });
+            if (terminal.get() == null) SystemClock.sleep(100);
+        }
+        String outcome = terminal.get();
+        stage(label + "_TERMINAL_" + (outcome == null ? "TIMEOUT" : outcome));
+        if (eligible && unavailable.get()) {
+            stage(label + "_FETCH_DIAGNOSTIC_START");
+            stage(label + "_" + fetchFailure(pageCheck, link));
+        }
+        runOnMainSync(() -> activity.finish());
+    }
+
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
@@ -187,6 +267,9 @@ public final class SmokeRunner extends Instrumentation {
             launch(large);
             expect("Please share one link");
             runOnMainSync(() -> activity.finish());
+            realShare("YC_HOME", "https://www.ycombinator.com/");
+            realShare("YC_STRIPE", "https://www.ycombinator.com/companies/stripe");
+            realShare("HN_ITEM", "https://news.ycombinator.com/item?id=8863");
             result.putString("stream", "\nLINKCHECK_SMOKE_OK: " + checks + " UI assertions\n");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable failure) {
