@@ -24,12 +24,16 @@ import java.nio.charset.StandardCharsets;
 public final class BrowserReview {
     public interface Callback { void done(String evidenceJson); }
     private BrowserReview() {}
+    private static final int MAX_EXTRACTOR_BYTES = 256 * 1024;
     private static final String POLICY = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\">";
     private static String extractor(Activity activity) throws Exception {
         try (InputStream in = activity.getAssets().open("extract.js"); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[4096];
             int count;
-            while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+            while ((count = in.read(buffer)) != -1) {
+                if (count > MAX_EXTRACTOR_BYTES - out.size()) throw new java.io.IOException("Extractor too large");
+                out.write(buffer, 0, count);
+            }
             return out.toString("UTF-8");
         }
     }
@@ -38,7 +42,8 @@ public final class BrowserReview {
             new Handler(Looper.getMainLooper()).post(() -> start(activity, finalUrl, html, callback));
             return;
         }
-        if (activity.isFinishing() || activity.isDestroyed() || html == null || html.length() > 1048576) {
+        // UTF-8 decoding cannot produce more UTF-16 code units than input bytes.
+        if (activity.isFinishing() || activity.isDestroyed() || html == null || html.length() > PageCheck.MAX_HTML_BYTES) {
             callback.done("");
             return;
         }

@@ -532,6 +532,9 @@ public final class MainActivity extends Activity {
     private void finishReview(int ticket, ScanLog log, Checker.Result finding, String detail, boolean routeUnreviewed) {
         if (ticket != generation || isFinishing() || isDestroyed()) return;
         boolean exactIncomplete = routeUnreviewed || finding == null || "INCOMPLETE".equals(finding.level);
+        String origin = exactIncomplete ? HomeReview.origin(targets.get(selected)) : "";
+        boolean homePossible = !homeAttempted && origin != null && !origin.isEmpty()
+                && (scopeOnly || !sameRoot(targets.get(selected), origin));
         if (scopeOnly && result != null && "INVALID".equals(result.level)) result = null;
         if (routeUnreviewed && finding != null && "REVIEWED".equals(finding.level)) finding = null;
         if (finding != null && "INCOMPLETE".equals(finding.level)) {
@@ -559,16 +562,14 @@ public final class MainActivity extends Activity {
         } else if (result == null || (!"STOP".equals(result.level) && !"SUSPICIOUS".equals(result.level) && !"INVALID".equals(result.level))) {
             String recognized = platform;
             result = new Checker.Result("INCOMPLETE", recognized.isEmpty() ? tr("Page verification incomplete", "पेज की जाँच अधूरी है") : tr(recognized + " address recognised", recognized + " का पता पहचाना गया"),
-                (recognized.isEmpty() ? "" : tr("Individual posts remain unverified. ", "अलग-अलग पोस्ट अपुष्ट हैं। ")) + detail, tr("Confirm through the service's official app before paying or sharing codes.",
+                homePossible ? tr("We could not check this exact page.", "हम इस पूरे पेज की जाँच नहीं कर पाए।") : detail, tr("Confirm through the service's official app before paying or sharing codes.",
                     "भुगतान या कोड साझा करने से पहले आधिकारिक ऐप में पुष्टि करें।"), "", "");
         }
-        if (exactIncomplete && !homeAttempted) {
-            String origin = HomeReview.origin(targets.get(selected));
-            if (origin != null && !origin.isEmpty() && (scopeOnly || !sameRoot(targets.get(selected), origin))) {
-                startHomepageReview(ticket, log, origin);
-                return;
-            }
+        if (homePossible) {
+            startHomepageReview(ticket, log, origin);
+            return;
         }
+        if (result != null && detail != null && detail.equals(result.reason) && detail.equals(pageEvidence)) pageEvidence = "";
         log.event("FINAL", resultCode(result));
         animateResult = !diagnostics;
         render();

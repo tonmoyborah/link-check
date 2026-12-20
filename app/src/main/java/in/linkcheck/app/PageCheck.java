@@ -12,6 +12,10 @@ import java.util.concurrent.*;
 /** Bounded public HTTP and HTTPS retrieval for page inspection. */
 public final class PageCheck {
     private PageCheck() {}
+    static final int MAX_HTML_BYTES = 5 * 1024 * 1024;
+    private static final int MAX_WIRE_BYTES = 3 * 1024 * 1024;
+    // Allow for HTTP headers and chunk framing within the wire budget.
+    private static final int RESPONSE_OVERHEAD_BYTES = 64 * 1024;
     // DNS can block independently of socket timeouts. Bound callers and workers.
     private static final ThreadPoolExecutor DNS = new ThreadPoolExecutor(2, 2, 0L,
         TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(8), r -> {
@@ -247,7 +251,8 @@ public final class PageCheck {
                     connection.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: " + uri.getRawAuthority() +
                         "\r\nAccept: text/html,application/xhtml+xml;q=0.9\r\nAccept-Encoding: gzip\r\nUser-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 LinkCheck/0.6.0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                     // Bound slow headers and response bytes, including chunk framing.
-                    InputStream in = new BoundedInput(connection.getInputStream(), deadline, 1100000);
+                    InputStream in = new BoundedInput(connection.getInputStream(), deadline,
+                        MAX_WIRE_BYTES + RESPONSE_OVERHEAD_BYTES);
                     String status = line(in);
                     String location = "", type = "", encoding = "", transfer = "";
                     long length = -1;
@@ -289,7 +294,7 @@ public final class PageCheck {
                           type.matches("content-type:\\s*application/xhtml\\+xml(?:\\s*;.*)?")))
                         throw new IOException("Unsupported content type");
                     if (transfer.isEmpty() && length >= 0) {
-                        if (length > 1100000) throw new IOException("Response too large");
+                        if (length > MAX_WIRE_BYTES) throw new IOException("Response too large");
                         in = new LengthInput(in, length);
                     }
                     byte[] body = readBody(in, transfer, encoding, deadline);
@@ -301,7 +306,7 @@ public final class PageCheck {
         throw new IOException("Too many redirects");
     }
     static byte[] readBody(InputStream input, String transfer, String encoding, long deadline) throws IOException {
-        InputStream in = input;
+        InputStream in = new BoundedInput(input, deadline, MAX_WIRE_BYTES + RESPONSE_OVERHEAD_BYTES);
         if ("chunked".equals(transfer)) {
             ByteArrayOutputStream chunks = new ByteArrayOutputStream();
             while (true) {
@@ -309,7 +314,7 @@ public final class PageCheck {
                 int n;
                 try { n = Integer.parseInt(size, 16); } catch (NumberFormatException e) { throw new IOException("Invalid chunk"); }
                 if (n == 0) break;
-                if (n < 0 || n > 1048576 - chunks.size()) throw new IOException("Response too large");
+                if (n < 0 || n > MAX_WIRE_BYTES - chunks.size()) throw new IOException("Response too large");
                 byte[] buf = new byte[Math.min(n, 4096)];
                 while (n > 0) {
                     if (System.nanoTime() > deadline) throw new IOException("Timeout");
@@ -322,6 +327,8 @@ public final class PageCheck {
             }
             in = new ByteArrayInputStream(chunks.toByteArray());
         } else if (!transfer.isEmpty()) throw new IOException("Unsupported transfer encoding");
+        // Bound the encoded entity independently of the decoded HTML size.
+        in = new BoundedInput(in, deadline, MAX_WIRE_BYTES);
         if ("gzip".equals(encoding)) in = new GZIPInputStream(in);
         else if (!encoding.isEmpty() && !"identity".equals(encoding)) throw new IOException("Unsupported encoding");
         ByteArrayOutputStream body = new ByteArrayOutputStream();
@@ -329,7 +336,7 @@ public final class PageCheck {
         int count;
         while ((count = in.read(buf)) != -1) {
             if (System.nanoTime() > deadline) throw new IOException("Timeout");
-            if (body.size() + count > 1048576) throw new IOException("Response too large");
+            if (count > MAX_HTML_BYTES - body.size()) throw new IOException("Response too large");
             body.write(buf, 0, count);
         }
         return body.toByteArray();

@@ -522,7 +522,7 @@ public final class SmokeRunner extends Instrumentation {
         check(redacted.contains("UNKNOWN UNKNOWN"), "Unrecognized event values were not redacted");
         for (int i = 0; i < 25; i++) {
             Object current = begin.invoke(null, activity);
-            for (int j = 0; j < 40; j++) event.invoke(current, "PAGE", "OK");
+            for (int j = 0; j < 70; j++) event.invoke(current, "PAGE", "OK");
         }
         String bounded = scanReport();
         int scans = 0, events = 0;
@@ -530,7 +530,7 @@ public final class SmokeRunner extends Instrumentation {
             if (line.startsWith("Scan ")) scans++;
             if (line.startsWith("+") && line.contains(" ms ")) events++;
         }
-        check(scans == 20 && events == 20 * 32, "Diagnostics exceeded or lost bounded history");
+        check(scans == 20 && events == 20 * 64, "Diagnostics exceeded or lost bounded history");
         clearScanLog();
         event.invoke(old, "FINISH", "COMPLETE");
         check(scanReport().contains("No scans recorded."), "Late event recreated cleared history");

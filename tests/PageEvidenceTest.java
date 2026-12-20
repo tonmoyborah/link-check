@@ -86,12 +86,17 @@ public final class PageEvidenceTest {
                 "chunked", "", Long.MAX_VALUE);
             throw new AssertionError("Invalid chunk accepted");
         } catch (java.io.IOException expected) { count++; }
+        int mib = 1024 * 1024;
+        check(PageCheck.readBody(new ByteArrayInputStream(new byte[2 * mib]), "", "", Long.MAX_VALUE).length == 2 * mib);
         try {
-            PageCheck.readBody(new ByteArrayInputStream(new byte[1048577]), "", "", Long.MAX_VALUE);
+            PageCheck.readBody(new ByteArrayInputStream(new byte[3 * mib + 1]), "", "", Long.MAX_VALUE);
             throw new AssertionError("Oversized response accepted");
         } catch (java.io.IOException expected) { count++; }
+        ByteArrayOutputStream atLimit = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(atLimit)) { gzip.write(new byte[5 * mib]); }
+        check(PageCheck.readBody(new ByteArrayInputStream(atLimit.toByteArray()), "", "gzip", Long.MAX_VALUE).length == 5 * mib);
         ByteArrayOutputStream bomb = new ByteArrayOutputStream();
-        try (GZIPOutputStream gzip = new GZIPOutputStream(bomb)) { gzip.write(new byte[1048577]); }
+        try (GZIPOutputStream gzip = new GZIPOutputStream(bomb)) { gzip.write(new byte[5 * mib + 1]); }
         try {
             PageCheck.readBody(new ByteArrayInputStream(bomb.toByteArray()), "", "gzip", Long.MAX_VALUE);
             throw new AssertionError("Oversized gzip accepted");
