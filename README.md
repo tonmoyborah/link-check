@@ -11,6 +11,12 @@ Link Check is an Android app for reviewing links before opening them. Paste a li
 
 Results explain the available evidence. A missing warning or a recognized address cannot guarantee that a page or payment is safe. Private links, unsupported responses and network failures can leave a review incomplete.
 
+## When the exact page is unavailable
+
+Android shares can contain URLs in rich text, HTML, a separate URI or selected text. Link Check reads these fields and shows a choice if it finds several links. When a path is damaged, the app can still recover a site address. If the exact page cannot be reviewed, the app tries the public HTTPS homepage of the same host when available. That second request omits the original path and query. The result distinguishes homepage evidence from the unverified page.
+
+An isolated WebView inspects the downloaded HTML. A sign-in screen, robot challenge or missing page can prevent the app from seeing the intended content. Recognizing a platform does not authenticate a seller, account or offer.
+
 ## Privacy
 
 Public page reviews send the URL path and query, including any sensitive tokens, to the website. A request can trigger a one-time action or consume a link. Avoid submitting links when contacting the destination would be inappropriate. Page JavaScript is not run, and private network addresses are not accessed. Domain registration checks send the registered domain to the relevant supported registry. Feed refreshes contact the public phishing feed host.

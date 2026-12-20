@@ -5,6 +5,7 @@ temp_dir=$(mktemp -d)
 trap 'rm -rf "$temp_dir"' EXIT HUP INT TERM
 json_jar=tests/lib/json-20240303.jar
 set -- app/src/main/java/in/linkcheck/app/Checker.java \
+    app/src/main/java/in/linkcheck/app/HomeReview.java \
     app/src/main/java/in/linkcheck/app/Reputation.java \
     app/src/main/java/in/linkcheck/app/DomainHistory.java \
     app/src/main/java/in/linkcheck/app/PageCheck.java \

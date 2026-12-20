@@ -32,61 +32,175 @@ public final class Checker {
         }
     }
 
-    // Match complete candidate tokens first, so a URL inside a query is never selected as a
-    // separate target. Avoid extracting domain-looking parts of email addresses.
-    private static final Pattern CANDIDATE = Pattern.compile(
-        "(?i)(?<![\\p{L}\\p{N}_@./-])(?:"
-        + "[a-z][a-z0-9+.-]*://[^\\s<>\\u0000-\\u001f\"“”‘’]*"
-        + "|((?:[\\p{L}\\p{N}](?:[\\p{L}\\p{N}\\p{M}-]{0,61}[\\p{L}\\p{N}\\p{M}])?\\.){1,20}"
-        + "(?:[\\p{L}\\p{M}]{2,63}|xn--[a-z0-9-]{2,59})(?::[0-9]{1,5})?"
-        + "(?:[/#?][^\\s<>\\u0000-\\u001f\"“”‘’]*)?)"
-        + "|(?:javascript|data|file|content|intent|upi|mailto|tel|sms|smsto|geo|market):[^\\s<>\\u0000-\\u001f\"“”‘’]*"
-        + "|[a-z][a-z0-9+.-]*:(?!(?:https?|[a-z][a-z0-9+.-]*)://)"
-        + "(?:[\\p{L}/][^\\s<>\\u0000-\\u001f\"“”‘’]*)"
-        + ")(?![\\p{L}\\p{N}\\p{M}_@-])");
+    // Locate starts only. Consume the entire address separately so nested URLs and
+    // deceptive suffixes cannot become independent, apparently trusted targets.
+    private static final Pattern LINK_START = Pattern.compile(
+        "(?iu)(?<![\\p{L}\\p{N}\\p{M}_@./-])(?:"
+        + "[a-z][a-z0-9+.-]{0,63}://"
+        + "|(?:javascript|data|file|content|intent|upi|mailto|tel|sms|smsto|geo|market):"
+        + "|[a-z][a-z0-9+.-]{0,63}:(?!(?:[a-z][a-z0-9+.-]*)://)[\\p{L}/]"
+        + "|((?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}-]{0,62}\\.){1,127}"
+        + "(?:xn--[a-z0-9-]+|[\\p{L}\\p{M}]{2,63}))(?![\\p{L}\\p{N}\\p{M}_@-]))");
+    private static boolean copyMark(char c) {
+        return c == '\u200b' || c == '\u200c' || c == '\u200d' || c == '\ufeff'
+            || c == '\u200e' || c == '\u200f' || (c >= '\u202a' && c <= '\u202e')
+            || (c >= '\u2060' && c <= '\u2069');
+    }
+    private static boolean space(char c) {
+        return Character.isWhitespace(c) || Character.isSpaceChar(c);
+    }
+    private static char closingQuote(char c) {
+        switch (c) {
+            case '<': return '>';
+            case '"': return '"';
+            case '\'': return '\'';
+            case '“': return '”';
+            case '‘': return '’';
+            default: return 0;
+        }
+    }
+    private static String encodeSpace(char c) {
+        StringBuilder out = new StringBuilder();
+        byte[] bytes = String.valueOf(c).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        final String hex = "0123456789ABCDEF";
+        for (byte value : bytes) {
+            int v = value & 255;
+            out.append('%').append(hex.charAt(v >> 4)).append(hex.charAt(v & 15));
+        }
+        return out.toString();
+    }
+    // Unquoted continuation is accepted only when it visibly contains URL
+    // syntax. Ordinary words after a link belong to the surrounding message.
+    private static boolean urlContinuation(String text, int start) {
+        int end = start;
+        while (end < text.length() && !space(text.charAt(end)) &&
+               !copyMark(text.charAt(end)) && "<>\"“”‘’".indexOf(text.charAt(end)) < 0) end++;
+        if (end == start) return false;
+        String word = text.substring(start, end);
+        if (word.contains("://") || LINK_START.matcher(word).find()) return false;
+        return word.indexOf('=') >= 0 || word.startsWith("&") || word.startsWith("?")
+            || word.startsWith("/") || word.startsWith("#") || word.startsWith("%");
+    }
+    private static final class Candidate {
+        final int start, end;
+        final String link;
+        Candidate(int start, int end, String link) {
+            this.start = start; this.end = end; this.link = link;
+        }
+    }
+    private static List<Candidate> candidates(String text) {
+        List<Candidate> found = new ArrayList<Candidate>();
+        Matcher matcher = LINK_START.matcher(text);
+        int offset = 0;
+        while (offset < text.length() && matcher.find(offset)) {
+            int start = matcher.start(), end = matcher.end();
+            char quote = start > 0 ? closingQuote(text.charAt(start - 1)) : 0;
+            int quoteEnd = quote == 0 ? -1 : text.indexOf(quote, end);
+            // Only a clearly delimited URL may contain literal spaces.
+            boolean quoted = quoteEnd >= 0 && quoteEnd - start <= MAX_LINK
+                && text.substring(end, quoteEnd).indexOf('\n') < 0
+                && text.substring(end, quoteEnd).indexOf('\r') < 0;
+            while (end < text.length()) {
+                char c = text.charAt(end);
+                if (quoted && end == quoteEnd) break;
+                if (space(c)) {
+                    if (quoted && end < quoteEnd && c != '\n' && c != '\r') { end++; continue; }
+                    int next = end;
+                    while (next < text.length() && space(text.charAt(next)) &&
+                           text.charAt(next) != '\n' && text.charAt(next) != '\r') next++;
+                    String prefix = text.substring(start, end);
+                    if (next > end && (prefix.indexOf('/') >= 0 || prefix.indexOf('?') >= 0)
+                        && urlContinuation(text, next)) { end = next; continue; }
+                    break;
+                }
+                if (copyMark(c)) {
+                    // Copy marks bordering the URL are common in Android shares.
+                    // An embedded mark stays in the address and fails validation.
+                    int next = end + 1;
+                    while (next < text.length() && copyMark(text.charAt(next))) next++;
+                    if (next == text.length() || space(text.charAt(next)) ||
+                        "<>\"“”‘’".indexOf(text.charAt(next)) >= 0) break;
+                }
+                if (c < 32 || c == 127 || "<>\"“”‘’".indexOf(c) >= 0) break;
+                if (quoted && c == quote) break;
+                end++;
+            }
+            String raw = text.substring(start, end);
+            boolean standalone = text.trim().equals(raw);
+            boolean wrapped = quote != 0 || (start > 0 && "([{".indexOf(text.charAt(start - 1)) >= 0);
+            boolean data = raw.indexOf('?') >= 0 || raw.indexOf('#') >= 0;
+            String candidate;
+            if (quoted || standalone || (data && !wrapped)) candidate = raw;
+            else if (start > 0 && "([{".indexOf(text.charAt(start - 1)) >= 0)
+                candidate = trimWrapped(raw, text.charAt(start - 1));
+            else candidate = trimPunctuation(raw);
+            int actualEnd = start + candidate.length();
+            {
+                StringBuilder encoded = new StringBuilder();
+                for (int i = 0; i < candidate.length(); i++) {
+                    char c = candidate.charAt(i);
+                    encoded.append(space(c) ? encodeSpace(c) : String.valueOf(c));
+                }
+                candidate = encoded.toString();
+            }
+            if (matcher.group(1) != null) candidate = "https://" + candidate;
+            if (!candidate.isEmpty()) found.add(new Candidate(start, actualEnd, candidate));
+            // Skip the complete token, including punctuation, before searching again.
+            offset = Math.max(end, matcher.end());
+        }
+        return found;
+    }
+    public static List<String> links(String sharedText) {
+        if (sharedText == null || sharedText.length() > MAX_TEXT) return Collections.emptyList();
+        Set<String> unique = new LinkedHashSet<String>();
+        for (Candidate candidate : candidates(sharedText)) {
+            unique.add(candidate.link);
+            if (unique.size() >= 13) break;
+        }
+        return new ArrayList<String>(unique);
+    }
     private static final Pattern SCHEME = Pattern.compile("(?i)^[a-z][a-z0-9+.-]*:");
     private static final Pattern LABEL = Pattern.compile("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
     private static final Pattern IPV4 = Pattern.compile("[0-9]+(?:\\.[0-9]+){3}");
     private static final int MAX_TEXT = 65536;
     private static final int MAX_LINK = 8192;
-    public static List<String> links(String sharedText) {
-        if (sharedText == null || sharedText.length() > MAX_TEXT) return Collections.emptyList();
-        Matcher matcher = CANDIDATE.matcher(sharedText);
-        Set<String> unique = new LinkedHashSet<String>();
-        while (matcher.find()) {
-            String raw = matcher.group();
-            // A standalone URL is already delimited. Its final punctuation can be
-            // meaningful query or fragment data. Trim prose punctuation only.
-            boolean standalone = sharedText.trim().equals(raw);
-            boolean wrapped = matcher.start() > 0 && "([{\"'“‘".indexOf(sharedText.charAt(matcher.start() - 1)) >= 0;
-            boolean data = raw.indexOf('?') >= 0 || raw.indexOf('#') >= 0;
-            String candidate = standalone || (data && !wrapped) ? raw : trimPunctuation(raw);
-            if (matcher.group(1) != null) {
-                candidate = "https://" + candidate;
-            }
-            unique.add(candidate);
-            // Leave an extra target to signal overflow to the caller instead of silently
-            // returning one of a very large set.
-            if (unique.size() >= 13) break;
-        }
-        return new ArrayList<String>(unique);
-    }
     private static String trimPunctuation(String s) {
-        while (!s.isEmpty()) {
-            char c = s.charAt(s.length() - 1);
-            if (".,;!।]}'".indexOf(c) >= 0) {
-                s = s.substring(0, s.length() - 1);
-            } else if (c == ')') {
-                int open = 0, close = 0;
-                for (int i = 0; i < s.length(); i++) {
-                    if (s.charAt(i) == '(') open++;
-                    if (s.charAt(i) == ')') close++;
-                }
-                if (close > open) s = s.substring(0, s.length() - 1);
-                else break;
-            } else break;
+        int paren = 0, square = 0, brace = 0;
+        for (int i = 0; i < s.length(); i++) {
+            switch (s.charAt(i)) {
+                case '(': paren++; break;
+                case ')': paren--; break;
+                case '[': square++; break;
+                case ']': square--; break;
+                case '{': brace++; break;
+                case '}': brace--; break;
+                default: break;
+            }
         }
-        return s;
+        int end = s.length();
+        while (end > 0) {
+            char c = s.charAt(end - 1);
+            if (".,;!।'\"".indexOf(c) >= 0) end--;
+            else if (c == ')' && paren < 0) { paren++; end--; }
+            else if (c == ']' && square < 0) { square++; end--; }
+            else if (c == '}' && brace < 0) { brace++; end--; }
+            else break;
+        }
+        return s.substring(0, end);
+    }
+    private static String trimWrapped(String raw, char opener) {
+        char closer = opener == '(' ? ')' : opener == '[' ? ']' : '}';
+        int last = raw.length() - 1;
+        while (last >= 0 && ".,;!।".indexOf(raw.charAt(last)) >= 0) last--;
+        if (last >= 0 && raw.charAt(last) == closer) {
+            int balance = 0;
+            for (int i = 0; i <= last; i++) {
+                if (raw.charAt(i) == opener) balance++;
+                if (raw.charAt(i) == closer) balance--;
+            }
+            if (balance < 0) return raw.substring(0, last);
+        }
+        return trimPunctuation(raw);
     }
     private static final class Address {
         String scheme = "", host = "", path = "";
@@ -94,10 +208,22 @@ public final class Checker {
     }
     private static Address parse(String link) {
         Address a = new Address();
-        if (link == null || link.length() > MAX_LINK || link.isEmpty()
-            || !link.equals(link.trim()) || link.matches("(?s).*[\\s\\p{Cntrl}\\\\].*")) return a;
+        if (link == null || link.length() > MAX_LINK || link.isEmpty()) return a;
+        for (int i = 0; i < link.length(); i++) {
+            char c = link.charAt(i);
+            if (space(c) || Character.isISOControl(c) || copyMark(c) || c == '\\') return a;
+        }
         try {
-            URI uri = new URI(link);
+            // URI rejects raw square brackets in paths. Encode them for validation
+            // after the authority, while preserving the shared address itself.
+            int authorityStart = link.indexOf("://");
+            int pathStart = authorityStart < 0 ? -1 : authorityStart + 3;
+            if (pathStart >= 0) {
+                while (pathStart < link.length() && "/?#".indexOf(link.charAt(pathStart)) < 0) pathStart++;
+            }
+            String parsed = pathStart < 0 ? link : link.substring(0, pathStart)
+                + link.substring(pathStart).replace("[", "%5B").replace("]", "%5D");
+            URI uri = new URI(parsed);
             a.scheme = lower(uri.getScheme());
             if (!a.scheme.equals("https") && !a.scheme.equals("http")) return a;
             String authority = uri.getRawAuthority();
@@ -192,7 +318,7 @@ public final class Checker {
     static {
         Set<String> names = new LinkedHashSet<String>();
         Collections.addAll(names, "bit.ly", "tinyurl.com", "t.co", "goo.gl", "cutt.ly",
-            "is.gd", "shorturl.at", "rb.gy", "rebrand.ly", "lnkd.in");
+            "is.gd", "shorturl.at", "rb.gy", "rebrand.ly", "lnkd.in", "amzn.in", "amzn.to", "a.co");
         SHORTENERS = Collections.unmodifiableSet(names);
     }
     private static Brand official(String host) {
@@ -228,19 +354,45 @@ public final class Checker {
             {"x.com", "X"}, {"twitter.com", "X"}, {"instagram.com", "Instagram"},
             {"facebook.com", "Facebook"}, {"youtube.com", "YouTube"},
             {"youtu.be", "YouTube"}, {"linkedin.com", "LinkedIn"},
+            {"in.linkedin.com", "LinkedIn"}, {"amazon.in", "Amazon"}, {"amazon.com", "Amazon"},
             {"reddit.com", "Reddit"}, {"whatsapp.com", "WhatsApp"}
         };
         for (String[] entry : platforms) {
-            if (h.equals(entry[0]) || h.equals("www." + entry[0])) return entry[1];
+            if (h.equals(entry[0]) || (!entry[0].equals("in.linkedin.com") && h.equals("www." + entry[0])))
+                return entry[1];
         }
         return "";
+    }
+
+    /**
+     * A shared platform root or visibly truncated address may be a preview rather
+     * than the intended post or product. A malformed scoped address also needs
+     * recovery, including bad percent escapes. Never infer the missing destination.
+     */
+    public static boolean partialLink(String link) {
+        if (link == null || link.isEmpty()) return true;
+        if (link.endsWith("…") || link.endsWith("...")) return true;
+        String s = lower(link);
+        if (!s.startsWith("https://") && !s.startsWith("http://")) return false;
+        int start = s.indexOf("://") + 3, end = start;
+        while (end < s.length() && "/?#".indexOf(s.charAt(end)) < 0) end++;
+        String host = s.substring(start, end);
+        if (host.isEmpty()) return true;
+        boolean scoped = host.equals("linkedin.com") || host.equals("www.linkedin.com")
+            || host.equals("in.linkedin.com") || host.equals("amazon.in") || host.equals("www.amazon.in")
+            || host.equals("amazon.com") || host.equals("www.amazon.com")
+            || host.equals("lnkd.in") || host.equals("amzn.in") || host.equals("amzn.to") || host.equals("a.co");
+        if (!scoped) return false;
+        if (!parse(link).valid) return true;
+        return false;
     }
 
     private static String platformImitation(String host) {
         String[][] brands = {
             {"x.com", "X"}, {"twitter.com", "X"}, {"instagram.com", "Instagram"},
             {"facebook.com", "Facebook"}, {"youtube.com", "YouTube"},
-            {"linkedin.com", "LinkedIn"}, {"reddit.com", "Reddit"},
+            {"linkedin.com", "LinkedIn"}, {"amazon.in", "Amazon"}, {"amazon.com", "Amazon"},
+            {"lnkd.in", "LinkedIn"}, {"amzn.in", "Amazon"}, {"amzn.to", "Amazon"}, {"a.co", "Amazon"}, {"reddit.com", "Reddit"},
             {"ycombinator.com", "Hacker News"}
         };
         for (String[] brand : brands) {
@@ -349,7 +501,6 @@ public final class Checker {
                 "निजी जानकारी देने या पैसे भेजने से पहले संस्था से पता अलग से जाँचें।"));
     }
 
-    private static final Pattern URL_REMOVE = CANDIDATE;
     private static final Pattern OTP = Pattern.compile("(?iu)\\b(?:send|share|tell|forward|provide)\\b.{0,45}\\b(?:otp|one.time password|banking pin|upi pin|cvv)\\b");
     private static final Pattern OTP_HI = Pattern.compile("(?:ओटीपी|OTP|पिन|सीवीवी|CVV).{0,25}(?:भेजें|भेजो|बताएँ|बताएं|बताओ|साझा करें|शेयर करें)");
     private static final Pattern NEGATION = Pattern.compile("(?iu)\\b(?:never|don.t|do not|avoid|not to|shouldn.t|cannot|can.t|warning|scam|fraud|beware)\\b|(?:नहीं|मत|कभी|चेतावनी|धोखाधड़ी|सावधान)");
@@ -375,7 +526,13 @@ public final class Checker {
         if (!a.valid || sharedText == null || sharedText.length() > MAX_TEXT) return q;
         // Only inspect the message around a single selected address. The caller must pass
         // the chosen URL alone for multi-link shares. Do not retain the shared text.
-        String plain = URL_REMOVE.matcher(sharedText).replaceAll(" ");
+        StringBuilder withoutLinks = new StringBuilder();
+        int previous = 0;
+        for (Candidate candidate : candidates(sharedText)) {
+            withoutLinks.append(sharedText, previous, candidate.start).append(' ');
+            previous = candidate.end;
+        }
+        String plain = withoutLinks.append(sharedText.substring(previous)).toString();
         String[] sentences = plain.split("(?iu)[.!?।\\n,;]+|\\b(?:but|however|instead)\\b");
         for (String sentence : sentences) {
             if (positive(sentence, OTP) || positive(sentence, OTP_HI))

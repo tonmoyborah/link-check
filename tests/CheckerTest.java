@@ -145,6 +145,61 @@ public final class CheckerTest {
         check("link label does not consume URL",
             Checker.links("Link:https://www.ycombinator.com/ ").size() == 1 &&
             Checker.links("Link:https://www.ycombinator.com/ ").contains("https://www.ycombinator.com/"));
+        String linked = "https://in.linkedin.com/posts/example_update-123?utm_source=share&utm_medium=member_android";
+        String amazon = "https://www.amazon.in/dp/B012345678?ref_=abc&tag=share-21";
+        check("Android LinkedIn share with Unicode separators",
+            Checker.links("LinkedIn:\u00a0" + linked + "\u200b\nShared via LinkedIn").contains(linked));
+        check("Amazon bracket query retained",
+            Checker.links("See https://www.amazon.in/s?k=phone&filters[0]=red now")
+                .contains("https://www.amazon.in/s?k=phone&filters[0]=red"));
+        check("quoted URL with spaces retained safely",
+            Checker.links("Open \"https://www.amazon.in/s?k=phone case\" today")
+                .contains("https://www.amazon.in/s?k=phone%20case"));
+        check("mixed share preserves full links",
+            Checker.links("Shared via LinkedIn: " + linked + "\nAmazon: " + amazon).size() == 2);
+        String[] platformHosts = {"linkedin.com", "www.linkedin.com", "in.linkedin.com",
+            "amazon.in", "www.amazon.in", "amazon.com", "www.amazon.com"};
+        for (String host : platformHosts) {
+            String url = "https://" + host + "/posts/item-123";
+            check("scoped platform host " + host, hasLevel(quick(url), "MATCH") &&
+                !Checker.platform(host).isEmpty() && !Checker.partialLink(url));
+            check("scoped host-only is a valid root " + host, !Checker.partialLink("https://" + host));
+            check("scoped root query is valid " + host, !Checker.partialLink("https://" + host + "/?preview=1"));
+            check("scoped malformed escape " + host, Checker.partialLink("https://" + host + "/posts/%broken"));
+            check("scoped host HTTP unverified " + host, !hasLevel(quick("http://" + host + "/posts/item"), "MATCH"));
+            check("scoped host port unverified " + host, !hasLevel(quick("https://" + host + ":8443/posts/item"), "MATCH"));
+            check("scoped deceptive suffix " + host, neverMatches("https://" + host + ".evil.example/posts/item"));
+            check("scoped userinfo " + host, neverMatches("https://" + host + "@evil.example/posts/item"));
+        }
+        for (String host : new String[] {"lnkd.in", "amzn.in", "amzn.to", "a.co"}) {
+            Checker.Result r = quick("https://" + host + "/abc123");
+            check("short link remains unverified " + host, hasLevel(r, "UNKNOWN") && r.title.contains("hidden"));
+            check("short link root is valid " + host, !Checker.partialLink("https://" + host + "/"));
+            check("short link suffix unverified " + host, neverMatches("https://" + host + ".evil.example/abc"));
+        }
+        for (String url : new String[] {"https://other.linkedin.com/posts/x",
+             "https://seller.amazon.in/item", "https://www.in.linkedin.com/posts/x",
+             "https://linkedin.com.evil.example/posts/x", "https://linkedin.com\u200b.evil.example/posts/x"})
+            check("unscoped or deceptive host " + url, neverMatches(url));
+        check("truncation is flagged", Checker.partialLink("https://www.linkedin.com/posts/example…"));
+        check("malformed scoped URL retained intact",
+            Checker.links("Share https://www.linkedin.com/posts/%broken").contains("https://www.linkedin.com/posts/%broken"));
+        check("raw bracket path and query validate",
+            hasLevel(quick("https://www.amazon.in/items/[one]?filter[0]=red"), "MATCH"));
+        check("wrapped query values keep punctuation and brackets",
+            Checker.links("See (https://www.amazon.in/s?filter[0]=red!).")
+                .contains("https://www.amazon.in/s?filter[0]=red!"));
+        check("clear unquoted query continuation",
+            Checker.links("See https://www.amazon.in/s?k=phone &sort=price now")
+                .contains("https://www.amazon.in/s?k=phone%20&sort=price"));
+        check("copied internal mark cannot impersonate host",
+            !hasLevel(quick("https://www.linkedin.com\u200b.evil.example/posts/x"), "MATCH"));
+        StringBuilder linkedinLong = new StringBuilder("https://www.linkedin.com/posts/example?utm_source=share&trackingId=");
+        for (int i = 0; i < 700; i++) linkedinLong.append("%2F%2B%3D");
+        String longLinked = linkedinLong.toString();
+        check("long LinkedIn percent-encoded share preserved",
+            Checker.links("Shared via LinkedIn\n" + longLinked + "\nOpen in app").contains(longLinked)
+                && hasLevel(quick(longLinked), "MATCH"));
         check("time is not a link", Checker.links("Time:10:30 tomorrow").isEmpty());
         for (String url : new String[] {"upi://pay?pa=person%40bank", "upi:pay?pa=person%40bank",
                 "mailto:person@example.org", "my.app://open/page", "intent://scan/#Intent;end"})

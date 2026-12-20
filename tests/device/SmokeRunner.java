@@ -6,14 +6,21 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.URLSpan;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.TextView;
 import java.lang.reflect.Proxy;
 import java.lang.reflect.Method;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -23,14 +30,18 @@ import org.json.JSONObject;
 public final class SmokeRunner extends Instrumentation {
     private Activity activity;
     private int checks;
+    private boolean capture;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        capture = args != null && "1".equals(args.getString("capture"));
         start();
     }
 
     private void launch(Intent intent) {
-        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+        if (Intent.ACTION_SEND.equals(intent.getAction())
+                || Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())
+                || Intent.ACTION_PROCESS_TEXT.equals(intent.getAction())) {
             // Exercise Android's implicit intent resolution for the share target.
             intent.setPackage("in.linkcheck.app");
             if (intent.resolveActivity(getTargetContext().getPackageManager()) == null)
@@ -196,6 +207,142 @@ public final class SmokeRunner extends Instrumentation {
         Bundle progress = new Bundle();
         progress.putString("stream", "\n" + marker + "\n");
         sendStatus(0, progress);
+    }
+
+    private void saveReviewScreen(String name) throws Exception {
+        if (!capture) return;
+        waitForIdleSync();
+        SystemClock.sleep(700);
+        Bitmap screen = getUiAutomation().takeScreenshot();
+        if (screen == null) throw new AssertionError("Could not capture review screen");
+        File dir = getTargetContext().getExternalFilesDir("smoke");
+        if (dir == null || (!dir.isDirectory() && !dir.mkdirs()))
+            throw new AssertionError("Screenshot directory unavailable");
+        try (FileOutputStream out = new FileOutputStream(new File(dir, name + ".png"))) {
+            if (!screen.compress(Bitmap.CompressFormat.PNG, 100, out))
+                throw new AssertionError("Could not save review screen");
+        } finally {
+            screen.recycle();
+        }
+    }
+
+    private void expectPart(String text) {
+        long end = SystemClock.uptimeMillis() + 10000;
+        while (SystemClock.uptimeMillis() < end) {
+            if (hasPart(text)) { checks++; return; }
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Missing review UI label: " + text);
+    }
+
+    // Exercise the actual Android share payload and public retrieval. Only
+    // fixed event codes are printed. An unavailable page must remain scoped.
+    private void scopedShare(Intent share, String host, String name, boolean missingPage)
+            throws Exception {
+        clearScanLog();
+        try {
+            launch(share);
+            expect("Site address");
+            expect(host);
+            String report = awaitFinalReport();
+            checkPrivateReport(report);
+            check(report.contains("SCAN STARTED") && report.contains("FINAL "),
+                    "Share did not finish");
+            check(report.contains("PAGE STARTED") || report.contains("PAGE SKIPPED_"),
+                    "Share did not attempt page inspection or record privacy scope");
+            boolean exactReviewed = report.contains(" ms PAGE OK")
+                    && report.contains(" ms BROWSER COMPLETED") && report.contains(" ms ANALYZER REVIEWED");
+            if (!exactReviewed) {
+                check(!report.contains(" ms FINAL REVIEWED"), "Unreviewed exact page received a reviewed verdict");
+                check(report.contains(" ms HOMEPAGE STARTED"), "Homepage review was not attempted");
+                expectPart("Exact page unverified");
+                expectPart("Homepage review");
+                if (report.contains(" ms HOMEPAGE OK")) {
+                    check(report.contains(" ms HOME_BROWSER STARTED"),
+                            "Retrieved homepage did not enter browser review");
+                }
+                check(!has("No warning signs found"), "Unverified exact page showed a reassuring verdict");
+            } else {
+                expectPart("Page reviewed at ");
+            }
+            if (missingPage) {
+                check(report.contains(" ms PAGE HTTP_404"), "Missing page did not return HTTP 404");
+                check(report.contains(" ms HOMEPAGE OK") && report.contains(" ms HOME_BROWSER COMPLETED"),
+                        "Missing page homepage review did not complete");
+                expectPart("Homepage review");
+            }
+            if ("malformed-share".equals(name)) {
+                check(!exactReviewed && !report.contains(" ms FINAL REVIEWED"),
+                        "Malformed path received an exact-page reviewed verdict");
+                expectPart("Only the site address could be read");
+            }
+            saveReviewScreen(name);
+        } finally {
+            sendSanitizedReport();
+            if (activity != null) runOnMainSync(() -> activity.finish());
+        }
+    }
+
+    private void checkRealSharePayloads() throws Exception {
+        Intent linkedin = new Intent(Intent.ACTION_SEND);
+        linkedin.setType("text/plain");
+        linkedin.setClipData(ClipData.newRawUri("LinkedIn", Uri.parse(
+                "https://www.linkedin.com/company/linkedin/")));
+        scopedShare(linkedin, "www.linkedin.com", "linkedin-share", false);
+
+        Intent amazon = new Intent(Intent.ACTION_SEND);
+        amazon.setType("text/plain");
+        SpannableString label = new SpannableString("View product");
+        label.setSpan(new URLSpan("https://www.amazon.in/dp/B09G9HD6PD?ref_=abc"),
+                0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        amazon.putExtra(Intent.EXTRA_TEXT, (CharSequence) label);
+        scopedShare(amazon, "www.amazon.in", "amazon-share", false);
+
+        Intent missing = new Intent(Intent.ACTION_SEND);
+        missing.setType("text/plain");
+        missing.putExtra(Intent.EXTRA_TEXT,
+                "https://www.ycombinator.com/intentionally-missing-link-check-404");
+        scopedShare(missing, "www.ycombinator.com", "missing-page-share", true);
+
+        Intent malformed = new Intent(Intent.ACTION_SEND);
+        malformed.setType("text/plain");
+        malformed.putExtra(Intent.EXTRA_TEXT, "https://www.linkedin.com/posts/%broken");
+        scopedShare(malformed, "www.linkedin.com", "malformed-share", false);
+    }
+
+    private void checkShareVariants() {
+        Intent auxiliary = new Intent(Intent.ACTION_SEND);
+        auxiliary.setType("text/plain");
+        auxiliary.putExtra(Intent.EXTRA_TEXT, "https://example.com/");
+        auxiliary.setClipData(ClipData.newRawUri("Duplicate", Uri.parse("https://example.com/")));
+        StringBuilder large = new StringBuilder();
+        for (int i = 0; i < 16001; i++) large.append('x');
+        auxiliary.putExtra(Intent.EXTRA_SUBJECT, large.toString());
+        auxiliary.putExtra(Intent.EXTRA_HTML_TEXT, large.toString());
+        launch(auxiliary);
+        expect("Site address");
+        expect("example.com");
+        runOnMainSync(() -> activity.finish());
+
+        Intent multiple = new Intent(Intent.ACTION_SEND_MULTIPLE);
+        multiple.setType("text/plain");
+        java.util.ArrayList<CharSequence> links = new java.util.ArrayList<>();
+        links.add("https://example.com/");
+        links.add("https://example.org/");
+        multiple.putCharSequenceArrayListExtra(Intent.EXTRA_TEXT, links);
+        launch(multiple);
+        expect("Which link?");
+        expect("1  ·  example.com");
+        expect("2  ·  example.org");
+        runOnMainSync(() -> activity.finish());
+
+        Intent process = new Intent(Intent.ACTION_PROCESS_TEXT);
+        process.setType("text/plain");
+        process.putExtra(Intent.EXTRA_PROCESS_TEXT, (CharSequence) "https://example.com/");
+        launch(process);
+        expect("Site address");
+        expect("example.com");
+        runOnMainSync(() -> activity.finish());
     }
 
     private void click(String text) {
@@ -420,6 +567,8 @@ public final class SmokeRunner extends Instrumentation {
             liveShare("https://www.ycombinator.com/companies/stripe", "www.ycombinator.com",
                     "LINKCHECK_LIVE_YC_STRIPE_OK");
 
+            checkShareVariants();
+            checkRealSharePayloads();
             checkSyntheticTokenDiagnostics();
             checkWarningDiagnostics();
             checkLogBounds();

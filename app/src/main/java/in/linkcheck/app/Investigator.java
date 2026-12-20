@@ -51,6 +51,20 @@ public final class Investigator {
     private static boolean under(String host, String domain) {
         return host.equals(domain) || host.endsWith("." + domain);
     }
+    private static String path(String url) {
+        try {
+            String p = new URI(url).getPath();
+            return p == null ? "" : lower(p);
+        } catch (Exception ignored) { return ""; }
+    }
+    private static boolean loginPath(String p) {
+        return p.matches(".*/(?:login|log-in|signin|sign-in|sign_in|servicelogin|authenticate|authentication)(?:\\.html|\\.aspx)?(?:/.*)?$");
+    }
+    private static boolean errorHeading(String s) {
+        String v = s.trim();
+        return v.matches("(?:error\\s*)?(?:404|410|500|502|503)(?:\\s*[-:|–—]?\\s*(?:not found|gone|internal server error|bad gateway|service unavailable))?(?:\\s*[-|–—:].*)?")
+            || v.matches("(?:page not found|page cannot be found|page could not be found|this page (?:doesn.t|does not) exist|this (?:page|content) (?:isn.t|is not) available(?: right now)?|not found|internal server error|service unavailable|bad gateway|something went wrong|sorry,? we (?:couldn.t|could not|can.t|cannot) find (?:that|this|the) page)(?:\\s*[-|–—:].*)?[.!]?");
+    }
     private static Checker.Result result(String level, boolean hi, String enTitle, String hiTitle,
             String enReason, String hiReason, String enAdvice, String hiAdvice) {
         return new Checker.Result(level, hi ? hiTitle : enTitle, hi ? hiReason : enReason,
@@ -234,6 +248,44 @@ public final class Investigator {
                 "पेज पर तुरंत भुगतान का अनुरोध और WhatsApp संपर्क दोनों हैं।",
                 "Confirm the recipient through an independently obtained official contact.",
                 "स्वतंत्र रूप से प्राप्त आधिकारिक संपर्क से प्राप्तकर्ता की पुष्टि करें।");
+            // A wall or error can contain substantial navigation and marketing text.
+            // Check it after the stronger warnings above, before any reviewed result.
+            String finalPath = path(finalUrl);
+            if (under(h, "linkedin.com") && (finalPath.matches(".*/(?:authwall|checkpoint|uas/login|start/join)(?:/.*)?$")
+                    || h.equals("auth.linkedin.com") || title.startsWith("sign up | linkedin")
+                    && has(content, "agree & join", "continue to join or sign in"))) return result("INCOMPLETE", hi,
+                "LinkedIn sign-in wall", "LinkedIn पर साइन इन ज़रूरी है",
+                "LinkedIn showed an access wall. The requested public content could not be reviewed.",
+                "LinkedIn ने पहुँच रोक दी। माँगी गई सार्वजनिक सामग्री की जाँच नहीं हो सकी।",
+                "Open the link in the official LinkedIn app or confirm it with the sender.",
+                "लिंक आधिकारिक LinkedIn ऐप में खोलें या भेजने वाले से पुष्टि करें।");
+            if (under(h, "amazon.in") || under(h, "amazon.com") || under(h, "amazon.co.uk")) {
+                if (has(content, "sorry, we just need to make sure you're not a robot",
+                        "sorry, we just need to make sure you’re not a robot", "enter the characters you see below",
+                        "type the characters you see in this image", "amazon captcha")
+                    || title.trim().equals("robot check") || title.trim().startsWith("robot check:"))
+                    return result("INCOMPLETE", hi, "Amazon robot check", "Amazon की रोबोट जाँच",
+                        "Amazon returned a robot check. The requested item content was unavailable.",
+                        "Amazon ने रोबोट जाँच दिखाई। माँगी गई वस्तु की जानकारी उपलब्ध नहीं थी।",
+                        "Check the item in the official Amazon app or website.",
+                        "वस्तु को आधिकारिक Amazon ऐप या वेबसाइट पर जाँचें।");
+            }
+            if (loginPath(finalPath) || headingList != null && has(heading, "sign in to your account", "log in to your account")
+                    || title.matches("(?:sign in|log in|login|sign-in)(?:\\s*[-|–—:].*)?"))
+                return result("INCOMPLETE", hi, "Sign-in page reached", "साइन इन पेज खुला",
+                    "The destination requires sign-in. The requested content could not be reviewed.",
+                    "गंतव्य पर साइन इन ज़रूरी है। माँगी गई सामग्री की जाँच नहीं हो सकी।",
+                    "Confirm the link through the service's official app or website.",
+                    "सेवा के आधिकारिक ऐप या वेबसाइट से लिंक की पुष्टि करें।");
+            boolean errorPage = errorHeading(title) || e.optInt("statusCode", 0) >= 400;
+            if (headingList != null) for (int i = 0; i < headingList.length(); i++)
+                errorPage |= errorHeading(lower(headingList.optString(i)));
+            if (errorPage || text.trim().startsWith("404 not found") || text.trim().startsWith("page not found"))
+                return result("INCOMPLETE", hi, "Page unavailable", "पेज उपलब्ध नहीं है",
+                    "The destination returned an error or missing-page notice. Its requested content could not be reviewed.",
+                    "गंतव्य पर त्रुटि या पेज न मिलने की सूचना मिली। माँगी गई सामग्री की जाँच नहीं हो सकी।",
+                    "Check the address or find the page through the official website.",
+                    "पता जाँचें या आधिकारिक वेबसाइट पर पेज खोजें।");
             if (e.optBoolean("dynamicShell", false) || originalHost.isEmpty() || under(h, "x.com") || under(h, "twitter.com") ||
                 text.trim().length() < 80 || credentials ||
                 has(heading, "enable javascript", "access denied", "checking your browser", "log in to", "sign in to", "captcha") ||

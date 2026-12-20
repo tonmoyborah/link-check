@@ -14,11 +14,14 @@ check('only internet permission', [p.get(a+'name') for p in root.findall('uses-p
 if app is not None:
     activities = app.findall('activity')
     filters = [f for act in activities if act.get(a+'exported') == 'true' for f in act.findall('intent-filter')]
-    check('exported text share target', any(
-        any(x.get(a+'name') == 'android.intent.action.SEND' for x in f.findall('action')) and
-        any(x.get(a+'mimeType') == 'text/plain' for x in f.findall('data')) and
-        any(x.get(a+'name') == 'android.intent.category.DEFAULT' for x in f.findall('category'))
-        for f in filters))
+    for action, mime in [('SEND', 'text/*'), ('SEND_MULTIPLE', 'text/*'), ('PROCESS_TEXT', 'text/plain')]:
+        check('exported ' + action + ' text target', any(
+            any(x.get(a+'name') == 'android.intent.action.' + action for x in f.findall('action')) and
+            any(x.get(a+'mimeType') == mime for x in f.findall('data')) and
+            any(x.get(a+'name') == 'android.intent.category.DEFAULT' for x in f.findall('category'))
+            for f in filters))
+    check('no unrestricted MIME share target', not any(
+        x.get(a+'mimeType') == '*/*' for f in filters for x in f.findall('data')))
     check('no background services', not app.findall('service'))
     check('no broadcast receivers', not app.findall('receiver'))
     check('no content providers', not app.findall('provider'))

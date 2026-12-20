@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Requires a booted, unlocked Android device/emulator, SDK Build Tools 35,
-# and outbound DNS and HTTPS access to www.ycombinator.com.
+# and outbound DNS and HTTPS access to Y Combinator, LinkedIn, and Amazon India.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 SDK=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
@@ -104,7 +104,20 @@ PY
     "$ADB" shell pm clear in.linkcheck.app >/dev/null
 }
 if [[ ${CAPTURE_SCREENS:-1} == 1 ]]; then capture_screens || echo 'Screenshot collection was incomplete.' >&2; fi
-"$ADB" shell am instrument -w -r in.linkcheck.app.smoke/.SmokeRunner | tee "$TMP/result"
+"$ADB" shell am instrument -w -r -e capture "${CAPTURE_SCREENS:-1}" \
+    in.linkcheck.app.smoke/.SmokeRunner | tee "$TMP/result"
+if [[ ${CAPTURE_SCREENS:-1} == 1 ]]; then
+    output="$ROOT/artifacts/android-smoke"
+    mkdir -p "$output"
+    for screen in linkedin-share amazon-share missing-page-share malformed-share; do
+        if "$ADB" pull "/sdcard/Android/data/in.linkcheck.app/files/smoke/$screen.png" \
+            "$TMP/$screen.png" >/dev/null 2>&1 && [[ -s "$TMP/$screen.png" ]]; then
+            cp "$TMP/$screen.png" "$output/$screen.png"
+        else
+            echo "Screenshot unavailable: $screen" >&2
+        fi
+    done
+fi
 if ! grep -q 'LINKCHECK_SMOKE_OK:' "$TMP/result" || grep -q 'LINKCHECK_SMOKE_FAILED:' "$TMP/result"; then
     echo "Device smoke test failed. Live review requires working device DNS and HTTPS." >&2
     exit 1

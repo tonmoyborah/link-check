@@ -19,17 +19,17 @@ public final class ScanLog {
     private static final String PREFS = "scan_diagnostics";
     private static final String RECORDS = "records";
     private static final int MAX_SCANS = 20;
-    private static final int MAX_EVENTS = 32;
+    private static final int MAX_EVENTS = 64;
     private static final Object LOCK = new Object();
     private static final Set<String> STAGES = new HashSet<>(Arrays.asList(
         "START", "VALIDATE", "REPUTATION", "PAGE", "DOMAIN", "FINISH", "CANCEL", "ERROR",
         "SCAN", "INPUT", "QUICK", "DEEP", "REPUTATION_UPDATED", "BROWSER", "ANALYZER",
-        "FINAL", "REDIRECT", "DOMAIN", "PAGE_HOP"
+        "FINAL", "REDIRECT", "DOMAIN", "PAGE_HOP", "HOMEPAGE", "HOME_BROWSER", "HOME_ANALYZER"
     ));
     private static final Set<String> CODES = new HashSet<>(Arrays.asList(
         "STARTED", "OK", "SKIPPED", "TIMEOUT", "FAILED", "SAFE", "WARNING",
         "BLOCKED", "UNKNOWN", "INVALID", "UNAVAILABLE", "COMPLETE", "CANCELLED",
-        "SKIPPED_PRIVACY", "SKIPPED_UNSUPPORTED", "DNS_FAILURE", "TLS_FAILURE",
+        "SKIPPED_PRIVACY", "SKIPPED_UNSUPPORTED", "SKIPPED_PARTIAL", "DNS_FAILURE", "TLS_FAILURE",
         "SIZE_LIMIT", "UNSUPPORTED_CONTENT", "REDIRECT_LIMIT", "FETCH_FAILURE",
         "TOO_LARGE", "NO_LINK", "RECOGNIZED", "STOP", "SUSPICIOUS", "MATCH",
         "INCOMPLETE", "REVIEWED", "OTHER", "HIT", "STALE_HIT", "CLEAR", "FOUND",

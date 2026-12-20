@@ -9,7 +9,29 @@ public final class InvestigatorTest {
         if (!level.equals(result.level)) throw new AssertionError(result.level + " expected " + level);
         count++;
     }
+    private static void wall(String from, String to, String json, String title) {
+        Checker.Result result = Investigator.assess(from, to, json, false);
+        if (!"INCOMPLETE".equals(result.level) || !title.equals(result.title))
+            throw new AssertionError(result.level + " / " + result.title);
+        Checker.Result hindi = Investigator.assess(from, to, json, true);
+        if (!"INCOMPLETE".equals(hindi.level) || hindi.title.equals(title))
+            throw new AssertionError("Missing Hindi wall explanation");
+        count += 2;
+    }
     public static void main(String[] args) {
+        wall("https://www.linkedin.com/in/example", "https://www.linkedin.com/authwall?trk=public",
+            "{\"title\":\"Sign Up | LinkedIn\",\"text\":\"Agree & Join LinkedIn. Continue to join or sign in. Browse our professional network and connect with colleagues around the world.\"}", "LinkedIn sign-in wall");
+        wall("https://www.linkedin.com/in/example", "https://www.linkedin.com/in/example",
+            "{\"title\":\"Sign Up | LinkedIn\",\"text\":\"Agree & Join LinkedIn. Continue to join or sign in. Browse professional profiles and connect with colleagues.\"}", "LinkedIn sign-in wall");
+        wall("https://example.org/private", "https://accounts.example.org/login?next=private",
+            "{\"text\":\"Welcome to the member portal. Please use your existing account to access all of your saved preferences and activity.\"}", "Sign-in page reached");
+        wall("https://www.amazon.in/dp/example", "https://www.amazon.in/errors/validateCaptcha",
+            "{\"title\":\"Amazon.in\",\"text\":\"Sorry, we just need to make sure you're not a robot. Enter the characters you see below. Continue to browse our store and discover more products.\"}", "Amazon robot check");
+        wall("https://example.org/missing", "https://example.org/missing",
+            "{\"title\":\"Example\",\"headings\":[\"404 Not Found\"],\"dynamicShell\":true,\"text\":\"The page you requested is unavailable. Browse our directory to find more information and resources from our team.\"}", "Page unavailable");
+        check("https://example.org/", "{\"title\":\"Understanding 404 errors\",\"text\":\"This article explains how a 404 not found response works and how website operators can improve their pages for visitors.\"}", "REVIEWED", false);
+        check("https://www.amazon.in/", "{\"title\":\"Shopping guide\",\"text\":\"This guide discusses how sites use robot checks and why customers might see these checks while browsing online stores.\"}", "REVIEWED", false);
+        check("https://www.linkedin.com/authwall", "{\"text\":\"Send your OTP to our agent.\"}", "STOP", false);
         check("https://example.org/", "{}", "INCOMPLETE", false);
         check("https://x.com/user/status/123", "{\"text\":\"A long post with enough visible content to pass the basic length threshold for review purposes.\"}", "INCOMPLETE", false);
         check("https://fake.example/", "{\"title\":\"Taj Hotels official booking\",\"text\":\"Pay deposit now\"}", "SUSPICIOUS", false);

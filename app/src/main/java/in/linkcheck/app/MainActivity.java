@@ -78,6 +78,8 @@ public final class MainActivity extends Activity {
     private String history = "";
     private String platform = "";
     private String pageEvidence = "";
+    private String homeEvidence = "";
+    private boolean hostRecovery, scopeOnly, homeAttempted;
     private boolean destinationChanged;
     private ScanLog activeLog;
     private boolean diagnostics;
@@ -219,14 +221,14 @@ public final class MainActivity extends Activity {
     }
 
     private void receive(Intent intent) {
-        if (intent != null && Intent.ACTION_SEND.equals(intent.getAction())) {
-            CharSequence raw = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
-            if (raw != null) {
-                accept(raw.toString());
-                // The activity keeps the selected material only in memory.
-                setIntent(new Intent(this, MainActivity.class));
-                return;
-            }
+        if (intent != null && (Intent.ACTION_SEND.equals(intent.getAction())
+                || Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())
+                || Intent.ACTION_PROCESS_TEXT.equals(intent.getAction()))) {
+            String raw = ShareInput.read(intent);
+            accept(raw == null ? "" : raw);
+            // The activity keeps the selected material only in memory.
+            setIntent(new Intent(this, MainActivity.class));
+            return;
         }
         home("");
     }
@@ -270,6 +272,14 @@ public final class MainActivity extends Activity {
             try { targets = new ArrayList<>(Checker.links(shared)); }
             catch (RuntimeException ignored) { targets = Collections.emptyList(); }
         }
+        hostRecovery = false;
+        if (!oversized && targets.isEmpty()) {
+            String recovered = HomeReview.recover(shared);
+            if (recovered != null && !recovered.isEmpty()) {
+                targets = Collections.singletonList(recovered);
+                hostRecovery = true;
+            }
+        }
         if (targets.isEmpty() || oversized) {
             ScanLog log = ScanLog.begin(this);
             log.event("INPUT", oversized ? "TOO_LARGE" : "NO_LINK");
@@ -305,6 +315,8 @@ public final class MainActivity extends Activity {
         inputScreen = false;
         final String link = targets.get(index);
         final String context = targets.size() > 1 ? link : shared;
+        final boolean hostOnly = hostRecovery || Checker.partialLink(link) || malformedHostLink(link);
+        scopeOnly = hostOnly;
         final boolean language = hindi;
         final int ticket = generation;
         final ScanLog log = ScanLog.begin(this);
@@ -324,6 +336,8 @@ public final class MainActivity extends Activity {
         history = "";
         platform = "";
         pageEvidence = "";
+        homeEvidence = "";
+        homeAttempted = false;
         destinationChanged = false;
         render();
         pending = worker.submit(() -> {
@@ -383,9 +397,13 @@ public final class MainActivity extends Activity {
                     if (!diagnostics) render();
                 }
             });
-            log.event("PAGE", "STARTED");
+            log.event("PAGE", hostOnly ? "SKIPPED_PARTIAL" : "STARTED");
             try {
-                PageCheck.Outcome outcome = PageCheck.inspect(link, language);
+                PageCheck.Outcome outcome = hostOnly ? null : PageCheck.inspect(link, language);
+                if (hostOnly) {
+                    inspectionDetail = language ? "पूरा पेज पता उपलब्ध नहीं है। केवल होस्ट पहचाना गया है।"
+                            : "The full page address is unavailable. Only the host was identified.";
+                } else
                 if (outcome != null) {
                     if (outcome.hops != null) {
                         for (String hop : outcome.hops) log.event("PAGE_HOP", hop);
@@ -491,12 +509,22 @@ public final class MainActivity extends Activity {
         } catch (Exception ignored) { return false; }
     }
 
+    private static boolean malformedHostLink(String link) {
+        try { new java.net.URI(link); return false; }
+        catch (Exception ignored) {
+            String origin = HomeReview.origin(link);
+            return origin != null && !origin.isEmpty();
+        }
+    }
+
     private void finishReview(int ticket, ScanLog log, Checker.Result finding, String detail) {
         finishReview(ticket, log, finding, detail, false);
     }
 
     private void finishReview(int ticket, ScanLog log, Checker.Result finding, String detail, boolean routeUnreviewed) {
         if (ticket != generation || isFinishing() || isDestroyed()) return;
+        boolean exactIncomplete = routeUnreviewed || finding == null || "INCOMPLETE".equals(finding.level);
+        if (scopeOnly && result != null && "INVALID".equals(result.level)) result = null;
         if (routeUnreviewed && finding != null && "REVIEWED".equals(finding.level)) finding = null;
         if (finding != null && "INCOMPLETE".equals(finding.level)) {
             detail = finding.reason;
@@ -525,6 +553,90 @@ public final class MainActivity extends Activity {
             result = new Checker.Result("INCOMPLETE", recognized.isEmpty() ? tr("Page verification incomplete", "पेज की जाँच अधूरी है") : tr(recognized + " address recognised", recognized + " का पता पहचाना गया"),
                 (recognized.isEmpty() ? "" : tr("Individual posts remain unverified. ", "अलग-अलग पोस्ट अपुष्ट हैं। ")) + detail, tr("Confirm through the service's official app before paying or sharing codes.",
                     "भुगतान या कोड साझा करने से पहले आधिकारिक ऐप में पुष्टि करें।"), "", "");
+        }
+        if (exactIncomplete && !homeAttempted) {
+            String origin = HomeReview.origin(targets.get(selected));
+            if (origin != null && !origin.isEmpty() && (scopeOnly || !sameRoot(targets.get(selected), origin))) {
+                startHomepageReview(ticket, log, origin);
+                return;
+            }
+        }
+        log.event("FINAL", resultCode(result));
+        animateResult = !diagnostics;
+        render();
+    }
+
+    private static boolean sameRoot(String link, String origin) {
+        if (link == null || origin == null) return false;
+        return link.equalsIgnoreCase(origin) || (origin.endsWith("/") && link.equalsIgnoreCase(origin.substring(0, origin.length() - 1)));
+    }
+
+    private void startHomepageReview(int ticket, ScanLog log, String origin) {
+        homeAttempted = true;
+        checking = true;
+        reviewing = true;
+        scanStage = 1;
+        homeEvidence = tr("Homepage review · In progress", "होमपेज की जाँच · जारी है");
+        if (!diagnostics) render();
+        final boolean language = hindi;
+        pending = worker.submit(() -> {
+            PageCheck.Outcome outcome = null;
+            log.event("HOMEPAGE", "STARTED");
+            try { outcome = PageCheck.inspect(origin, language); }
+            catch (RuntimeException ignored) { }
+            if (outcome != null) {
+                if (outcome.hops != null) for (String hop : outcome.hops) log.event("PAGE_HOP", hop);
+                log.event("HOMEPAGE", outcome.code);
+            } else log.event("HOMEPAGE", "UNAVAILABLE");
+            final PageCheck.Outcome home = outcome;
+            runOnUiThread(() -> {
+                if (ticket != generation || isFinishing() || isDestroyed()) return;
+                if (home == null || home.data == null || home.data.length < 2) {
+                    String detail = home != null && home.detail != null && !home.detail.isEmpty()
+                            ? home.detail : tr("Homepage retrieval unavailable.", "होमपेज प्राप्त नहीं हो सका।");
+                    finishHomepageReview(ticket, log, null, detail, Checker.displayHost(origin));
+                    return;
+                }
+                try {
+                    log.event("HOME_BROWSER", "STARTED");
+                    BrowserReview.start(this, home.data[0], home.data[1], evidence -> {
+                        if (ticket != generation || isFinishing() || isDestroyed()) return;
+                        boolean available = evidence != null && !evidence.isEmpty();
+                        log.event("HOME_BROWSER", available ? "COMPLETED" : "UNAVAILABLE");
+                        pending = worker.submit(() -> {
+                            Checker.Result assessed = null;
+                            try {
+                                if (available) assessed = Investigator.assess(origin, home.data[0], evidence, language);
+                            } catch (RuntimeException ignored) { }
+                            log.event("HOME_ANALYZER", resultCode(assessed));
+                            final Checker.Result finding = assessed;
+                            runOnUiThread(() -> finishHomepageReview(ticket, log, finding,
+                                finding == null ? tr("Browser review unavailable or timed out.", "ब्राउज़र जाँच उपलब्ध नहीं है या समय समाप्त हुआ।") : "",
+                                Checker.displayHost(home.data[0])));
+                        });
+                    });
+                } catch (RuntimeException ignored) {
+                    log.event("HOME_BROWSER", "ERROR");
+                    finishHomepageReview(ticket, log, null, tr("Browser review unavailable.", "ब्राउज़र जाँच उपलब्ध नहीं है।"), Checker.displayHost(origin));
+                }
+            });
+        });
+    }
+
+    private void finishHomepageReview(int ticket, ScanLog log, Checker.Result finding, String failure, String host) {
+        if (ticket != generation || isFinishing() || isDestroyed()) return;
+        checking = false;
+        reviewing = false;
+        reviewed = true;
+        String detail = finding == null ? failure : finding.reason;
+        homeEvidence = tr("Homepage review", "होमपेज की जाँच") + " · " + host + "\n" + detail;
+        if (finding != null && ("STOP".equals(finding.level) || "SUSPICIOUS".equals(finding.level))) {
+            if (result == null || severity(finding.level) > severity(result.level)) {
+                if (result != null && ("STOP".equals(result.level) || "SUSPICIOUS".equals(result.level) || "INVALID".equals(result.level))) {
+                    pageEvidence += "\n" + result.reason;
+                }
+                result = finding;
+            }
         }
         log.event("FINAL", resultCode(result));
         animateResult = !diagnostics;
@@ -748,12 +860,13 @@ public final class MainActivity extends Activity {
         try {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             ClipData clip = cm == null ? null : cm.getPrimaryClip();
-            if (clip == null || clip.getItemCount() == 0 || clip.getItemAt(0).getText() == null) {
-                Toast.makeText(this, tr("No text to paste", "पेस्ट करने के लिए टेक्स्ट नहीं है"), Toast.LENGTH_SHORT).show();
+            String raw = ShareInput.clipboard(clip);
+            if (raw == null || raw.isEmpty()) {
+                Toast.makeText(this, tr("No link or text to paste", "पेस्ट करने के लिए लिंक या टेक्स्ट नहीं है"), Toast.LENGTH_SHORT).show();
                 return;
             }
             hideKeyboard();
-            accept(clip.getItemAt(0).getText().toString());
+            accept(raw);
         } catch (RuntimeException ignored) {
             Toast.makeText(this, tr("Could not read clipboard", "क्लिपबोर्ड नहीं पढ़ पाए"), Toast.LENGTH_SHORT).show();
         }
@@ -869,6 +982,26 @@ public final class MainActivity extends Activity {
         space(card, 8);
         add(card, text(result == null ? tr("The check could not finish.", "जाँच पूरी नहीं हो पाई।") : result.reason, 17, INK, false));
         add(page, card);
+        if (homeAttempted) {
+            space(page, 12);
+            LinearLayout scope = column();
+            scope.setBackground(shape(WHITE, 18, LINE));
+            pad(scope, 16, 14, 16, 14);
+            add(scope, text(tr("Exact page unverified", "पूरे पेज की पुष्टि नहीं हुई"), 19, AMBER, true));
+            if (scopeOnly) {
+                space(scope, 4);
+                add(scope, text(tr("Only the site address could be read", "केवल साइट का पता पढ़ा जा सका"), 16, INK, true));
+            }
+            if (!pageEvidence.isEmpty()) {
+                space(scope, 5);
+                add(scope, text(pageEvidence, 15, MUTED, false));
+            }
+            if (!homeEvidence.isEmpty()) {
+                space(scope, 8);
+                add(scope, text(homeEvidence, 16, INK, true));
+            }
+            add(page, scope);
+        }
         if (animateResult && !checking) {
             animateResult = false;
             if (android.os.Build.VERSION.SDK_INT < 26 || android.animation.ValueAnimator.areAnimatorsEnabled()) {
@@ -948,7 +1081,7 @@ public final class MainActivity extends Activity {
             space(page, 6);
             add(page, text(history, 15, MUTED, false));
         }
-        if (!pageEvidence.isEmpty()) {
+        if (!homeAttempted && !pageEvidence.isEmpty()) {
             space(page, 8);
             add(page, text(pageEvidence, 15, MUTED, false));
         }
