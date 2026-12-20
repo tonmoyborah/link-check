@@ -45,6 +45,76 @@ fi
 "$ADB" install -r "$TMP/app.apk"
 "$ADB" install -r "$TMP/test.apk"
 "$ADB" shell pm clear in.linkcheck.app
+
+# Capture only the synthetic screens used by this test on the fresh emulator.
+# Screenshot collection is optional and does not change smoke-test assertions.
+capture_screens() {
+    local output="$ROOT/artifacts/android-smoke"
+    mkdir -p "$output"
+    ui_dump() {
+        "$ADB" shell uiautomator dump /sdcard/linkcheck-smoke.xml >/dev/null 2>&1 || return 1
+        "$ADB" exec-out cat /sdcard/linkcheck-smoke.xml > "$TMP/ui.xml" || return 1
+    }
+    wait_text() {
+        local needle="$1" deadline=$((SECONDS + ${2:-30}))
+        while (( SECONDS < deadline )); do
+            if ui_dump && grep -Fq "$needle" "$TMP/ui.xml"; then return 0; fi
+            sleep 1
+        done
+        return 1
+    }
+    save_screen() {
+        if ! "$ADB" exec-out screencap -p > "$output/$1.png" || [[ ! -s "$output/$1.png" ]]; then
+            rm -f "$output/$1.png"
+        fi
+    }
+    "$ADB" shell am start -W -n in.linkcheck.app/.MainActivity >/dev/null || return
+    if wait_text 'Check a link with confidence.'; then
+        save_screen english-home
+        local bounds
+        bounds=$(python3 - "$TMP/ui.xml" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+for node in ET.parse(sys.argv[1]).iter('node'):
+    if node.get('text') == 'हिन्दी':
+        coords = list(map(int, re.findall(r'\d+', node.get('bounds', ''))))
+        if len(coords) == 4:
+            print((coords[0]+coords[2])//2, (coords[1]+coords[3])//2)
+            break
+PY
+        )
+        if [[ -n "$bounds" ]]; then
+            "$ADB" shell input tap $bounds
+            if wait_text 'लिंक जाँचें, फिर खोलें।'; then save_screen hindi-home; fi
+        fi
+    fi
+    "$ADB" shell am force-stop in.linkcheck.app
+    "$ADB" shell pm clear in.linkcheck.app >/dev/null
+    "$ADB" shell am start -W -n in.linkcheck.app/.MainActivity -a android.intent.action.SEND \
+        -t text/plain --es android.intent.extra.TEXT 'https://example.com/app.apk' >/dev/null
+    if wait_text 'Don’t install this file'; then save_screen blocked-apk; fi
+    "$ADB" shell am force-stop in.linkcheck.app
+    "$ADB" shell am start -W -n in.linkcheck.app/.MainActivity -a android.intent.action.SEND \
+        -t text/plain --es android.intent.extra.TEXT 'https://www.ycombinator.com/' >/dev/null
+    if ui_dump && grep -Eq 'Checking the shared information|Reviewing the public page' "$TMP/ui.xml"; then
+        save_screen scanning
+    fi
+    local deadline=$((SECONDS + 150))
+    while (( SECONDS < deadline )); do
+        if ui_dump; then
+            if grep -Fq 'No warning signs found' "$TMP/ui.xml"; then
+                save_screen ycombinator-result
+                break
+            elif grep -Fq 'Page verification incomplete' "$TMP/ui.xml"; then
+                save_screen ycombinator-incomplete
+                break
+            fi
+        fi
+        sleep 1
+    done
+    "$ADB" shell am force-stop in.linkcheck.app
+    "$ADB" shell pm clear in.linkcheck.app >/dev/null
+}
+if [[ ${CAPTURE_SCREENS:-1} == 1 ]]; then capture_screens || echo 'Screenshot collection was incomplete.' >&2; fi
 "$ADB" shell am instrument -w -r in.linkcheck.app.smoke/.SmokeRunner | tee "$TMP/result"
 if ! grep -q 'LINKCHECK_SMOKE_OK:' "$TMP/result" || grep -q 'LINKCHECK_SMOKE_FAILED:' "$TMP/result"; then
     echo "Device smoke test failed. Live review requires working device DNS and HTTPS." >&2

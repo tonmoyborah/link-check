@@ -39,11 +39,24 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 public final class MainActivity extends Activity {
-    private static final int BG = 0xfff5f4ef, INK = 0xff172b2b, MUTED = 0xff465b59;
-    private static final int TEAL = 0xff126b62, PALE = 0xffe0efea, LINE = 0xffd7ded7;
-    private static final int WHITE = Color.WHITE, RED = 0xffa52d29, RED_BG = 0xfffae8e3;
-    private static final int AMBER = 0xff80510c, AMBER_BG = 0xffffefd1;
-    private static final int MATCH = 0xff145f58;
+    private static final int BG = 0xff090f1d, INK = 0xffedf5ff, MUTED = 0xffa7b9ce;
+    private static final int TEAL = 0xff70eee2, PALE = 0xff142b3b, LINE = 0xff30455a;
+    private static final int WHITE = 0xff142134, RED = 0xffff9c98, RED_BG = 0xff321e2b;
+    private static final int AMBER = 0xffffce78, AMBER_BG = 0xff32291e;
+    private static final int MATCH = 0xff70eee2;
+    private static final int ON_ACCENT = 0xff08232b;
+    private Typeface regularFace, boldFace;
+    private Typeface face(boolean bold) {
+        if (bold && boldFace != null) return boldFace;
+        if (!bold && regularFace != null) return regularFace;
+        try {
+            Typeface f = Typeface.createFromAsset(getAssets(), bold ? "type/Manrope_700Bold.ttf" : "type/Manrope_400Regular.ttf");
+            if (bold) boldFace = f; else regularFace = f;
+            return f;
+        } catch (RuntimeException e) {
+            return Typeface.create(bold ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL);
+        }
+    }
     private static final int MAX_INPUT = 16000;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static final ExecutorService feedWorker = Executors.newSingleThreadExecutor();
@@ -64,7 +77,8 @@ public final class MainActivity extends Activity {
     private String platform = "";
     private String pageEvidence = "";
     private boolean destinationChanged;
-    private boolean reviewAllowed;
+    private ScanLog activeLog;
+    private boolean diagnostics;
     private boolean selectionScreen;
     private boolean inputScreen = true;
     private boolean oversized;
@@ -90,7 +104,7 @@ public final class MainActivity extends Activity {
         t.setTextSize(size);
         t.setTextColor(color);
         t.setIncludeFontPadding(true);
-        if (bold) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setTypeface(face(bold));
         t.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY);
         return t;
     }
@@ -115,20 +129,63 @@ public final class MainActivity extends Activity {
         p.addView(v, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
     }
     private Button button(String s, boolean primary, Runnable action) {
-        Button b = new Button(this);
+        Button b = new ActionButton(this, primary && inputScreen && !diagnostics);
         b.setText(s);
         b.setAllCaps(false);
-        b.setTextSize(17);
-        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        b.setTextColor(primary ? WHITE : TEAL);
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x334a998d),
-                shape(primary ? TEAL : WHITE, 16, primary ? 0 : LINE), null));
+        b.setTextSize(16);
+        b.setTypeface(face(true));
+        b.setTextColor(primary ? ON_ACCENT : INK);
+        android.graphics.drawable.Drawable fill;
+        if (primary) {
+            GradientDrawable gradient = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[]{0xff72f0dc, 0xff65d9f0});
+            gradient.setCornerRadius(dp(16));
+            fill = gradient;
+        } else fill = shape(WHITE, 16, LINE);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(primary ? 0x330d4350 : 0x336feee2), fill, null));
         b.setStateListAnimator(null);
-        b.setMinHeight(dp(54));
-        b.setMinimumHeight(dp(54));
+        b.setMinHeight(dp(52));
+        b.setMinimumHeight(dp(52));
         pad(b, 16, 10, 16, 10);
-        b.setOnClickListener(v -> action.run());
+        b.setOnClickListener(v -> ((ActionButton) v).activate(action));
         return b;
+    }
+    private static final class ActionButton extends Button {
+        private final boolean pulse;
+        private android.animation.ObjectAnimator animator;
+        private boolean activating;
+        ActionButton(Context context, boolean pulse) { super(context); this.pulse = pulse; }
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (pulse && (android.os.Build.VERSION.SDK_INT < 26 || android.animation.ValueAnimator.areAnimatorsEnabled())) {
+                android.animation.PropertyValuesHolder x = android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.025f);
+                android.animation.PropertyValuesHolder y = android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.04f);
+                animator = android.animation.ObjectAnimator.ofPropertyValuesHolder(this, x, y);
+                animator.setDuration(1400);
+                animator.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+                animator.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+                animator.start();
+            }
+        }
+        void activate(Runnable action) {
+            if (activating) return;
+            if (!pulse || (android.os.Build.VERSION.SDK_INT >= 26 && !android.animation.ValueAnimator.areAnimatorsEnabled())) {
+                action.run();
+                return;
+            }
+            activating = true;
+            if (animator != null) animator.cancel();
+            animate().scaleX(.97f).scaleY(.96f).setDuration(90).withEndAction(() -> {
+                if (isAttachedToWindow()) action.run();
+            }).start();
+        }
+        @Override protected void onDetachedFromWindow() {
+            if (animator != null) animator.cancel();
+            animate().cancel();
+            activating = false;
+            setScaleX(1f); setScaleY(1f);
+            super.onDetachedFromWindow();
+        }
     }
     private void addButton(LinearLayout p, String label, boolean primary, Runnable action) {
         add(p, button(label, primary, action));
@@ -147,8 +204,7 @@ public final class MainActivity extends Activity {
         }
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
-        int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-        if (android.os.Build.VERSION.SDK_INT >= 26) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        int flags = 0;
         getWindow().getDecorView().setSystemUiVisibility(flags);
         receive(getIntent());
     }
@@ -173,12 +229,15 @@ public final class MainActivity extends Activity {
     }
 
     private void cancelWork() {
+        if (activeLog != null && checking) activeLog.event("SCAN", "CANCELLED");
+        activeLog = null;
         generation++;
         if (pending != null) pending.cancel(true);
         pending = null;
     }
 
     private void home(String initial) {
+        diagnostics = false;
         cancelWork();
         shared = "";
         targets = Collections.emptyList();
@@ -193,6 +252,7 @@ public final class MainActivity extends Activity {
     }
 
     private void accept(String value) {
+        diagnostics = false;
         cancelWork();
         shared = value == null ? "" : value;
         oversized = shared.length() > MAX_INPUT;
@@ -206,6 +266,11 @@ public final class MainActivity extends Activity {
         if (!oversized) {
             try { targets = new ArrayList<>(Checker.links(shared)); }
             catch (RuntimeException ignored) { targets = Collections.emptyList(); }
+        }
+        if (targets.isEmpty() || oversized) {
+            ScanLog log = ScanLog.begin(this);
+            log.event("INPUT", oversized ? "TOO_LARGE" : "NO_LINK");
+            log.event("SCAN", "INVALID");
         }
         if (targets.size() >= 13) {
             oversized = true;
@@ -239,8 +304,13 @@ public final class MainActivity extends Activity {
         final String context = targets.size() > 1 ? link : shared;
         final boolean language = hindi;
         final int ticket = generation;
+        final ScanLog log = ScanLog.begin(this);
+        activeLog = log;
+        log.event("SCAN", "STARTED");
+        log.event("INPUT", "RECOGNIZED");
         try { result = Checker.quick(link, language); }
         catch (RuntimeException ignored) { result = null; }
+        log.event("QUICK", resultCode(result));
         addressResult = result;
         final Checker.Result initialResult = result;
         checking = true;
@@ -251,16 +321,17 @@ public final class MainActivity extends Activity {
         platform = "";
         pageEvidence = "";
         destinationChanged = false;
-        reviewAllowed = PageCheck.eligible(link);
         render();
         pending = worker.submit(() -> {
             Checker.Result deep = null;
             String rep = "UNAVAILABLE", platformName = "";
             String site = Checker.displayHost(link);
             try { deep = Checker.deep(link, context, language); } catch (RuntimeException ignored) { }
+            log.event("DEEP", resultCode(deep));
             try (java.io.InputStream bundled = getAssets().open("phishing-sha256.bin")) {
                 rep = Reputation.check(new java.io.File(getFilesDir(), "phishing-index.bin"), bundled, site);
             } catch (Exception ignored) { }
+            log.event("REPUTATION", reputationCode(rep));
             final Checker.Result localResult = deep;
             final String localReputation = rep;
             runOnUiThread(() -> {
@@ -283,9 +354,11 @@ public final class MainActivity extends Activity {
                 if ("HIT".equals(updated) || !"HIT".equals(rep)) rep = updated;
             } catch (Exception ignored) { }
             final String finalRep = rep;
+            log.event("REPUTATION_UPDATED", reputationCode(finalRep));
             historyWorker.submit(() -> {
                 String checked = "";
-                try { checked = DomainHistory.check(site, language); } catch (RuntimeException ignored) { }
+                try { if (PageCheck.eligible(link)) checked = DomainHistory.check(site, language); } catch (RuntimeException ignored) { }
+                log.event("DOMAIN", checked.isEmpty() ? "UNAVAILABLE" : "FOUND");
                 final String value = checked;
                 runOnUiThread(() -> {
                     if (ticket == generation && !isFinishing() && !isDestroyed()) {
@@ -302,6 +375,7 @@ public final class MainActivity extends Activity {
                 || ("STOP".equals(initialResult == null ? "" : initialResult.level));
             String[] obtained = null;
             String inspectionDetail = "";
+            if (blocked) log.event("PAGE", "SKIPPED_WARNING");
             if (!blocked) {
                 runOnUiThread(() -> {
                     if (ticket == generation && !isDestroyed()) {
@@ -309,13 +383,16 @@ public final class MainActivity extends Activity {
                         render();
                     }
                 });
+                log.event("PAGE", "STARTED");
                 try {
                     PageCheck.Outcome outcome = PageCheck.inspect(link, language);
                     if (outcome != null) {
+                        log.event("PAGE", outcome.code);
                         obtained = outcome.data;
                         inspectionDetail = outcome.detail == null ? "" : outcome.detail;
                     }
-                } catch (RuntimeException ignored) { }
+                    else log.event("PAGE", "UNAVAILABLE");
+                } catch (RuntimeException ignored) { log.event("PAGE", "ERROR"); }
             }
             final String[] pageData = obtained;
             final String inspectionFailure = inspectionDetail;
@@ -335,6 +412,7 @@ public final class MainActivity extends Activity {
                     }
                 } catch (Exception ignored) { }
             }
+            if (redirected != null) log.event("REDIRECT", resultCode(redirected));
             final Checker.Result finalRedirect = redirected;
             runOnUiThread(() -> {
                 if (ticket != generation || isFinishing() || isDestroyed()) return;
@@ -357,36 +435,56 @@ public final class MainActivity extends Activity {
                     pageEvidence = tr("Destination · ", "अंतिम पता · ") + Checker.displayHost(pageData[0]);
                     if (result == null || severity(finalRedirect.level) > severity(result.level)) result = finalRedirect;
                     if ("STOP".equals(finalRedirect.level)) {
-                        finishReview(ticket, null, pageEvidence);
+                        finishReview(ticket, log, null, pageEvidence);
                         return;
                     }
                 }
                 if (pageData == null || pageData.length < 2) {
-                    finishReview(ticket, null, blocked ? tr("Public page inspection skipped due to a warning.", "चेतावनी के कारण सार्वजनिक पेज की जाँच छोड़ी गई।") : !inspectionFailure.isEmpty() ? inspectionFailure : tr("Public page inspection could not finish.", "सार्वजनिक पेज की जाँच पूरी नहीं हो सकी।"));
+                    finishReview(ticket, log, null, blocked ? tr("Public page inspection skipped due to a warning.", "चेतावनी के कारण सार्वजनिक पेज की जाँच छोड़ी गई।") : !inspectionFailure.isEmpty() ? inspectionFailure : tr("Public page inspection could not finish.", "सार्वजनिक पेज की जाँच पूरी नहीं हो सकी।"));
                     return;
                 }
                 try {
+                    log.event("BROWSER", "STARTED");
                     BrowserReview.start(this, pageData[0], pageData[1], evidence -> {
                         if (ticket != generation || isDestroyed()) return;
+                        log.event("BROWSER", evidence == null || evidence.isEmpty() ? "UNAVAILABLE" : "COMPLETED");
                         pending = worker.submit(() -> {
                             Checker.Result finding = null;
                             try { if (evidence != null && !evidence.isEmpty()) finding = Investigator.assess(link, pageData[0], evidence, language); }
                             catch (RuntimeException ignored) { }
+                            log.event("ANALYZER", resultCode(finding));
                             final Checker.Result reviewedResult = finding;
-                            runOnUiThread(() -> finishReview(ticket, reviewedResult,
+                            runOnUiThread(() -> finishReview(ticket, log, reviewedResult,
                                 evidence == null || evidence.isEmpty() || reviewedResult == null
                                 ? tr("Browser review unavailable or timed out.", "ब्राउज़र जाँच उपलब्ध नहीं है या समय समाप्त हुआ।")
                                 : tr("Page reviewed at ", "पेज की जाँच हुई ") + Checker.displayHost(pageData[0])));
                         });
                     });
                 } catch (RuntimeException ignored) {
-                    finishReview(ticket, null, tr("Browser review unavailable.", "ब्राउज़र जाँच उपलब्ध नहीं है।"));
+                    log.event("BROWSER", "ERROR");
+                    finishReview(ticket, log, null, tr("Browser review unavailable.", "ब्राउज़र जाँच उपलब्ध नहीं है।"));
                 }
             });
         });
     }
 
-    private void finishReview(int ticket, Checker.Result finding, String detail) {
+    private static String resultCode(Checker.Result r) {
+        if (r == null || r.level == null) return "UNAVAILABLE";
+        switch (r.level) {
+            case "STOP": case "SUSPICIOUS": case "INVALID": case "MATCH":
+            case "UNKNOWN": case "INCOMPLETE": case "REVIEWED": return r.level;
+            default: return "OTHER";
+        }
+    }
+
+    private static String reputationCode(String value) {
+        if ("HIT".equals(value)) return "HIT";
+        if ("STALE_HIT".equals(value)) return "STALE_HIT";
+        if ("CLEAR".equals(value)) return "CLEAR";
+        return "UNAVAILABLE";
+    }
+
+    private void finishReview(int ticket, ScanLog log, Checker.Result finding, String detail) {
         if (ticket != generation || isFinishing() || isDestroyed()) return;
         if (finding != null && "INCOMPLETE".equals(finding.level)) {
             detail = finding.reason;
@@ -416,6 +514,7 @@ public final class MainActivity extends Activity {
                 (recognized.isEmpty() ? "" : tr("Individual posts remain unverified. ", "अलग-अलग पोस्ट अपुष्ट हैं। ")) + detail, tr("Confirm through the service's official app before paying or sharing codes.",
                     "भुगतान या कोड साझा करने से पहले आधिकारिक ऐप में पुष्टि करें।"), "", "");
         }
+        log.event("FINAL", resultCode(result));
         render();
     }
 
@@ -435,7 +534,7 @@ public final class MainActivity extends Activity {
         if (inputScreen && input != null) draft = input.getText().toString();
         hindi = !hindi;
         getSharedPreferences("display", MODE_PRIVATE).edit().putBoolean("hindi", hindi).apply();
-        if (inputScreen || selectionScreen || selected < 0) render();
+        if (diagnostics || inputScreen || selectionScreen || selected < 0) render();
         else startCheck(selected);
     }
 
@@ -443,7 +542,9 @@ public final class MainActivity extends Activity {
         input = null;
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(BG);
+        GradientDrawable backdrop = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xff101d30, BG, 0xff0c1424});
+        scroll.setBackground(backdrop);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout outer = column();
         outer.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -452,7 +553,7 @@ public final class MainActivity extends Activity {
         int screen = getResources().getDisplayMetrics().widthPixels;
         int max = Math.min(screen, dp(560));
         outer.addView(page, new LinearLayout.LayoutParams(max, ViewGroup.LayoutParams.WRAP_CONTENT));
-        pad(page, 22, 15, 22, 26);
+        pad(page, 20, 12, 20, 28);
         scroll.addView(outer);
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             FrameLayout frame = new FrameLayout(this);
@@ -469,27 +570,33 @@ public final class MainActivity extends Activity {
         } else setContentView(scroll);
         header();
         space(page, 24);
-        if (inputScreen) renderHome();
+        if (diagnostics) renderDiagnostics();
+        else if (inputScreen) renderHome();
         else if (selectionScreen) renderSelection();
         else renderResult();
     }
 
     private void header() {
         LinearLayout h = row();
-        h.addView(new Symbol(this, "SHIELD", WHITE, TEAL),
-                new LinearLayout.LayoutParams(dp(44), dp(44)));
+        h.addView(new Symbol(this, "SHIELD", ON_ACCENT, TEAL),
+                new LinearLayout.LayoutParams(dp(43), dp(43)));
         LinearLayout brand = column();
-        pad(brand, 11, 0, 5, 0);
-        add(brand, text("Link Check", 22, INK, true));
-        TextView sub = text(tr("Link safety", "लिंक सुरक्षा"), 13, MUTED, false);
+        pad(brand, 11, 0, 4, 0);
+        TextView name = text("Link Check", 21, INK, true);
+        name.setIncludeFontPadding(false);
+        add(brand, name);
+        TextView sub = text(tr("LINK SAFETY", "लिंक सुरक्षा"), 10, MUTED, true);
+        sub.setLetterSpacing(.12f);
         add(brand, sub);
         weight(h, brand);
         Button language = button(hindi ? "English" : "हिन्दी", false, this::toggleLanguage);
-        language.setTextSize(15);
+        language.setTextSize(14);
+        language.setTextColor(TEAL);
         language.setContentDescription(tr("Switch to Hindi", "अंग्रेज़ी में बदलें"));
-        language.setMinHeight(dp(46));
-        language.setMinimumHeight(dp(46));
-        pad(language, 10, 5, 10, 5);
+        language.setBackground(new RippleDrawable(ColorStateList.valueOf(0x336feee2), shape(WHITE, 30, LINE), null));
+        language.setMinHeight(dp(44));
+        language.setMinimumHeight(dp(44));
+        pad(language, 15, 5, 15, 5);
         h.addView(language, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         add(page, h);
@@ -497,27 +604,37 @@ public final class MainActivity extends Activity {
 
     private void renderHome() {
         LinearLayout hero = column();
-        hero.setBackground(shape(PALE, 24, 0));
-        pad(hero, 22, 22, 22, 22);
-        TextView eyebrow = text(tr("CHECK BEFORE OPENING", "खोलने से पहले जाँचें"), 13, TEAL, true);
-        eyebrow.setLetterSpacing(.07f);
-        add(hero, eyebrow);
-        space(hero, 10);
-        add(hero, text(tr("A moment to check a link.", "लिंक जाँचें, फिर खोलें।"), 30, INK, true));
-        space(hero, 8);
-        add(hero, text(tr("Share a link here to see what we can tell you about it.",
-                "किसी लिंक को यहाँ साझा करें और उसके बारे में जानकारी पाएँ।"), 17, MUTED, false));
+        GradientDrawable surface = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xff19344a, 0xff17273c, 0xff19233d});
+        surface.setCornerRadius(dp(24));
+        surface.setStroke(dp(1), 0xff37536a);
+        hero.setBackground(surface);
+        hero.setClipToOutline(true);
+        hero.addView(new AuroraArt(this), new LinearLayout.LayoutParams(width(), dp(132)));
+        LinearLayout copy = column();
+        pad(copy, 20, 0, 20, 20);
+        TextView eyebrow = text(tr("LINK SCANNER", "लिंक स्कैनर"), 11, TEAL, true);
+        eyebrow.setLetterSpacing(.14f);
+        add(copy, eyebrow);
+        space(copy, 5);
+        TextView title = text(tr("Check a link with confidence.", "लिंक जाँचें, फिर खोलें।"), 27, INK, true);
+        title.setIncludeFontPadding(false);
+        add(copy, title);
+        space(copy, 7);
+        add(copy, text(tr("Inspect a link before you open it.", "लिंक खोलने से पहले उसकी जाँच करें।"), 15, MUTED, false));
+        add(hero, copy);
         add(page, hero);
-        space(page, 24);
-        add(page, text(tr("Share from another app", "दूसरे ऐप से साझा करें"), 21, INK, true));
-        space(page, 4);
-        add(page, text(tr("On a message or link, choose Share, then Link Check.",
-                "मैसेज या लिंक पर साझा करें चुनें, फिर Link Check चुनें।"), 17, MUTED, false));
-        space(page, 22);
-        add(page, text(tr("Or paste a link", "या लिंक पेस्ट करें"), 21, INK, true));
-        space(page, 8);
+        space(page, 18);
+        LinearLayout form = column();
+        form.setBackground(shape(WHITE, 22, LINE));
+        pad(form, 18, 16, 18, 16);
+        add(form, text(tr("Link address", "लिंक का पता"), 20, INK, true));
+        space(form, 3);
+        add(form, text(tr("Paste a link or enter it below.", "लिंक पेस्ट करें या नीचे लिखें।"), 14, MUTED, false));
+        space(form, 10);
         input = new EditText(this);
-        input.setTextSize(18);
+        input.setTextSize(16);
+        input.setTypeface(face(false));
         input.setTextColor(INK);
         input.setHintTextColor(MUTED);
         input.setHint(tr("Paste or type a link", "लिंक पेस्ट करें या लिखें"));
@@ -526,26 +643,81 @@ public final class MainActivity extends Activity {
         input.setFilters(new android.text.InputFilter[] {
                 new android.text.InputFilter.LengthFilter(MAX_INPUT + 1)
         });
-        input.setMinLines(2);
+        input.setMinLines(1);
         input.setMaxLines(4);
-        input.setGravity(Gravity.TOP | Gravity.START);
-        input.setBackground(shape(WHITE, 16, LINE));
+        input.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        input.setBackground(shape(BG, 14, LINE));
         input.setSaveEnabled(false);
         input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        pad(input, 15, 12, 15, 12);
+        pad(input, 14, 12, 14, 12);
+        input.setMinHeight(dp(52));
         input.setText(draft);
-        add(page, input);
-        space(page, 10);
-        addButton(page, tr("Check link", "लिंक जाँचें"), true, () -> {
+        add(form, input);
+        space(form, 10);
+        addButton(form, tr("Check link", "लिंक जाँचें"), true, () -> {
             String value = input.getText().toString();
             hideKeyboard();
             accept(value);
         });
-        space(page, 8);
-        addButton(page, tr("Paste from clipboard", "क्लिपबोर्ड से पेस्ट करें"), false, this::paste);
-        space(page, 18);
+        space(form, 7);
+        addButton(form, tr("Paste from clipboard", "क्लिपबोर्ड से पेस्ट करें"), false, this::paste);
+        add(page, form);
+        space(page, 17);
+        add(page, text(tr("Share from another app", "दूसरे ऐप से साझा करें"), 17, INK, true));
+        space(page, 3);
+        add(page, text(tr("On a message or link, choose Share, then Link Check.",
+                "मैसेज या लिंक पर साझा करें चुनें, फिर Link Check चुनें।"), 14, MUTED, false));
+        space(page, 12);
         add(page, text(tr("Checks use a downloaded phishing list and public domain records. Only the registered domain is sent to its registry for the domain record check. Public pages are visited automatically. The website can see the request.",
-                "जाँच में फ़िशिंग सूची और सार्वजनिक डोमेन रिकॉर्ड का उपयोग होता है। डोमेन रिकॉर्ड जाँचने के लिए केवल पंजीकृत डोमेन रजिस्ट्री को भेजा जाता है। सार्वजनिक पेज अपने आप खुलते हैं। वेबसाइट अनुरोध देख सकती है।"), 14, MUTED, false));
+                "जाँच में फ़िशिंग सूची और सार्वजनिक डोमेन रिकॉर्ड का उपयोग होता है। डोमेन रिकॉर्ड जाँचने के लिए केवल पंजीकृत डोमेन रजिस्ट्री को भेजा जाता है। सार्वजनिक पेज अपने आप खुलते हैं। वेबसाइट अनुरोध देख सकती है।"), 13, MUTED, false));
+        space(page, 10);
+        addButton(page, tr("Diagnostics", "निदान लॉग"), false, this::openDiagnostics);
+    }
+
+    private void openDiagnostics() {
+        if (inputScreen && input != null) draft = input.getText().toString();
+        hideKeyboard();
+        diagnostics = true;
+        render();
+    }
+
+    private void closeDiagnostics() {
+        diagnostics = false;
+        render();
+    }
+
+    private void renderDiagnostics() {
+        add(page, text(tr("Diagnostics", "निदान लॉग"), 26, INK, true));
+        space(page, 8);
+        add(page, text(tr("Recent scan stages and outcomes. Link addresses and shared text are excluded.",
+                "हाल की जाँच के चरण और परिणाम। लिंक के पते और साझा टेक्स्ट शामिल नहीं हैं।"), 17, MUTED, false));
+        space(page, 12);
+        TextView report = text(ScanLog.report(this), 15, INK, false);
+        report.setTypeface(Typeface.MONOSPACE);
+        report.setTextIsSelectable(true);
+        report.setBackground(shape(WHITE, 16, LINE));
+        pad(report, 14, 14, 14, 14);
+        add(page, report);
+        space(page, 12);
+        addButton(page, tr("Copy log", "लॉग कॉपी करें"), false, () -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("Link Check diagnostics", ScanLog.report(this)));
+                Toast.makeText(this, tr("Log copied", "लॉग कॉपी हुआ"), Toast.LENGTH_SHORT).show();
+            }
+        });
+        space(page, 8);
+        addButton(page, tr("Clear log", "लॉग मिटाएँ"), false, () -> {
+            ScanLog.clear(this);
+            render();
+        });
+        space(page, 8);
+        addButton(page, tr("Back", "वापस"), true, this::closeDiagnostics);
+    }
+
+    @Override public void onBackPressed() {
+        if (diagnostics) closeDiagnostics();
+        else super.onBackPressed();
     }
 
     private void hideKeyboard() {
@@ -610,12 +782,12 @@ public final class MainActivity extends Activity {
         if (selected < 0 || selected >= targets.size()) { home(""); return; }
         String level = result == null ? "UNKNOWN" : result.level;
         int tone = "MATCH".equals(level) && checking ? MUTED : "STOP".equals(level) ? RED : "SUSPICIOUS".equals(level) ? AMBER : "MATCH".equals(level) ? MATCH : MUTED;
-        int light = "MATCH".equals(level) && checking ? WHITE : "STOP".equals(level) ? RED_BG : "SUSPICIOUS".equals(level) ? AMBER_BG : "MATCH".equals(level) ? PALE : WHITE;
-        String icon = "MATCH".equals(level) && checking ? "INFO" : "STOP".equals(level) ? "STOP" : "SUSPICIOUS".equals(level) ? "WARN" : "MATCH".equals(level) ? "CHECK" : "INFO";
+        int light = "MATCH".equals(level) && checking ? WHITE : "STOP".equals(level) ? RED_BG : "SUSPICIOUS".equals(level) ? AMBER_BG : "MATCH".equals(level) || "REVIEWED".equals(level) ? PALE : WHITE;
+        String icon = "MATCH".equals(level) && checking ? "INFO" : "STOP".equals(level) ? "STOP" : "SUSPICIOUS".equals(level) ? "WARN" : "MATCH".equals(level) || "REVIEWED".equals(level) ? "CHECK" : "INFO";
         LinearLayout card = column();
         card.setBackground(shape(light, 24, "UNKNOWN".equals(level) || "INVALID".equals(level) ? LINE : 0));
         pad(card, 22, 22, 22, 22);
-        card.addView(new Symbol(this, icon, WHITE, tone), new LinearLayout.LayoutParams(dp(52), dp(52)));
+        card.addView(new Symbol(this, icon, ON_ACCENT, tone), new LinearLayout.LayoutParams(dp(52), dp(52)));
         space(card, 14);
         add(card, text(result == null ? tr("Couldn’t verify", "पुष्टि नहीं हो पाई") : result.title, 27, INK, true));
         space(card, 8);
@@ -639,7 +811,16 @@ public final class MainActivity extends Activity {
                 "भेजने वाले की पुष्टि होने तक कोड साझा न करें और पैसे न भेजें।") : result.advice, 17, MUTED, false));
         if (checking) {
             space(page, 12);
-            add(page, text(tr("Checking the shared information…", "साझा की गई जानकारी की जाँच हो रही है…"), 15, TEAL, true));
+            LinearLayout progress = row();
+            android.widget.ProgressBar spinner = new android.widget.ProgressBar(this);
+            spinner.setIndeterminateTintList(ColorStateList.valueOf(TEAL));
+            spinner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            progress.addView(spinner, new LinearLayout.LayoutParams(dp(22), dp(22)));
+            TextView status = text(tr("Checking the shared information…", "साझा की गई जानकारी की जाँच हो रही है…"), 15, TEAL, true);
+            pad(status, 9, 0, 0, 0);
+            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            weight(progress, status);
+            add(page, progress);
         }
         if (!destinationChanged && !"REVIEWED".equals(level) && addressResult != null && "MATCH".equals(addressResult.level) && (result == null || !"MATCH".equals(result.level))
                 && !("INCOMPLETE".equals(level) && !platform.isEmpty())) {
@@ -669,6 +850,8 @@ public final class MainActivity extends Activity {
             space(page, 8);
         }
         addButton(page, tr("Check another link", "दूसरा लिंक जाँचें"), false, () -> home(""));
+        space(page, 8);
+        addButton(page, tr("Diagnostics", "निदान लॉग"), false, this::openDiagnostics);
         space(page, 16);
         if (!platform.isEmpty()) {
             add(page, text(tr("Platform address · " + platform + ". Individual posts and external links may differ.",

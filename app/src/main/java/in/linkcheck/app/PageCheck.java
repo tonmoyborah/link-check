@@ -79,41 +79,100 @@ public final class PageCheck {
             !(a == 192 && c == 88 && d == 99) && !(a == 198 && (c == 18 || c == 19 || c == 51)) &&
             !(a == 203 && c == 0 && d == 113);
     }
+    private static final class PolicyFailure extends IOException {
+        final String code;
+        PolicyFailure(String code, String message) { super(message); this.code = code; }
+    }
+    private static PolicyFailure privacy(String reason) {
+        return new PolicyFailure("SKIPPED_PRIVACY", reason);
+    }
+    private static PolicyFailure unsupported(String reason) {
+        return new PolicyFailure("SKIPPED_UNSUPPORTED", reason);
+    }
+    private static String decode(String raw) throws IOException {
+        try { return URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8"); }
+        catch (IllegalArgumentException e) { throw unsupported("Invalid URL encoding"); }
+    }
+    private static boolean privateValue(String value) {
+        return Pattern.compile("(?i)(?:[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\\.[a-z]{2,}|\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\bbearer\\s+\\S+|\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)").matcher(value).find();
+    }
     static URI permitted(String s) throws Exception {
-        URI u = new URI(s);
+        if (s == null || s.length() > 8192) throw unsupported("Invalid or oversized URL");
+        URI u;
+        try { u = new URI(s); }
+        catch (URISyntaxException e) { throw unsupported("Invalid URL"); }
         String h = u.getHost();
+        if (u.getRawUserInfo() != null) throw privacy("URL contains credentials");
+        if (!"https".equalsIgnoreCase(u.getScheme()) || h == null ||
+            (u.getPort() != -1 && u.getPort() != 443))
+            throw unsupported("Only public HTTPS URLs on port 443 are supported");
+        String host = h.toLowerCase(Locale.ROOT);
+        if (host.length() > 253 || !host.matches("[a-z0-9.-]+") ||
+            !host.contains(".") || host.startsWith(".") || host.endsWith(".") ||
+            host.contains("..") || host.matches(".*\\.(localhost|local|internal|test|example|invalid|onion|lan|home)$") ||
+            !host.substring(host.lastIndexOf('.') + 1).matches("[a-z][a-z0-9-]*") ||
+            host.matches("(?i)(?:0x[0-9a-f]+|[0-9]+)(?:\\.(?:0x[0-9a-f]+|[0-9]+))*"))
+            throw privacy("Local or numeric host");
+        for (String label : host.split("\\."))
+            if (label.length() > 63 || label.startsWith("-") || label.endsWith("-"))
+                throw unsupported("Invalid host name");
+        String fragment = u.getRawFragment();
+        if (fragment != null) {
+            String route = decode(fragment);
+            if (route.startsWith("/") || route.startsWith("!/"))
+                throw unsupported("Fragment contains an application route");
+        }
+        String path = u.getRawPath();
+        String decodedPath = decode(path == null ? "" : path).toLowerCase(Locale.ROOT);
+        if (decodedPath.matches("(?s).*(?:[\\x00-\\x1f\\x7f]|\\\\).*"))
+            throw unsupported("Invalid path characters");
+        if (privateValue(decodedPath)) throw privacy("Possible private path token");
+        // Match action segments and their common hyphenated forms without rejecting ordinary words.
+        if (Pattern.compile("(?:^|/)(?:reset(?:[-_]password)?|delete(?:[-_]account)?|logout|login|signin|sign-in|auth|oauth|checkout|payment|pay|confirm(?:[-_]email)?|cancel(?:[-_]booking)?|transfer|verify(?:[-_]email)?|activate(?:[-_]account)?|unsubscribe|invite|magic[-_]link|password|session|token)(?:\\.(?:php|aspx?|html?))?(?:/|$)").matcher(decodedPath).find() ||
+            Pattern.compile("(?:^|/)booking/[0-9]+(?:/|$)").matcher(decodedPath).find())
+            throw privacy("Sensitive or one-click action path");
+        if (Pattern.compile("(?i)(?:^|/)(?:booking|reservation|reservations|bookings)/(?=[a-z0-9]{6,}(?:/|$))(?=[a-z0-9]*[0-9])[a-z0-9]+(?:/|$)").matcher(decodedPath).find())
+            throw privacy("Possible private booking reference");
+        for (String segment : (path == null ? "" : path).split("/")) {
+            String part = decode(segment);
+            if (part.matches("[A-Za-z0-9_+=-]{32,}") && !part.contains("-") &&
+                part.matches(".*[A-Za-z].*") && part.matches(".*[0-9].*"))
+                throw privacy("Possible private path token");
+        }
         String query = u.getRawQuery();
-        String publicId = null;
-        if ("news.ycombinator.com".equalsIgnoreCase(h) && "/item".equals(u.getRawPath()) && query != null && query.length() <= 512) {
-            for (String part : query.split("&", -1)) {
-                if (part.matches("id=[0-9]{1,20}") && publicId == null) publicId = part;
-                else if (!part.matches("(?:s|t|ref_src|ref_url|utm_source|utm_medium|utm_campaign)=[a-zA-Z0-9_-]{1,100}"))
-                    throw new IOException("Private or unsupported URL");
+        StringBuilder kept = new StringBuilder();
+        java.util.HashSet<String> keys = new java.util.HashSet<>();
+        if (query != null && !query.isEmpty()) {
+            if (query.length() > 2048) throw unsupported("Query exceeds size limit");
+            String[] parts = query.split("&", -1);
+            if (parts.length > 32) throw unsupported("Too many query parameters");
+            for (String part : parts) {
+                if (part.isEmpty()) continue;
+                String[] pair = part.split("=", 2);
+                String originalKey = decode(pair[0]);
+                String key = originalKey.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(Locale.ROOT);
+                String value = pair.length == 2 ? decode(pair[1]) : "";
+                boolean tracking = key.startsWith("utm_") || key.equals("ref_src") || key.equals("ref_url") ||
+                    ((host.equals("x.com") || host.equals("twitter.com")) && key.matches("s|t"));
+                if (tracking) continue;
+                if (privateValue(value)) throw privacy("Possible private query token");
+                if (key.matches("(?:.*[_-])?(?:token|password|passwd|secret|credentials?|signature|session|auth|apikey|api_key|access_key|private|nonce|otp)(?:\\[\\])?") ||
+                    key.matches("(?:email|phone|recipient|uid|user_id|account_id|invite|reset|unsubscribe|action|confirm|delete|redirect_uri|code|authorization|accesstoken|apikey|sessionid|booking_ref|booking_reference|booking_id|reservation_ref|reservation_reference|reservation_id|pnr)"))
+                    throw privacy("Sensitive or action query parameter");
+                if (key.equals("id") && !keys.add(key)) throw privacy("Ambiguous repeated identifier");
+                if (host.equals("news.ycombinator.com") && "/item".equals(path) && key.equals("id") &&
+                    !value.matches("[0-9]{1,20}")) throw privacy("Non-public item identifier");
+                if (value.matches("[A-Za-z0-9_+=-]{40,}") && !value.contains("-") &&
+                    value.matches(".*[A-Za-z].*") && value.matches(".*[0-9].*"))
+                    throw privacy("Possible private query token");
+                if (kept.length() > 0) kept.append('&');
+                kept.append(part);
             }
         }
-        if (!"https".equalsIgnoreCase(u.getScheme()) || h == null || h.length() > 253 ||
-            u.getRawUserInfo() != null || (u.getPort() != -1 && u.getPort() != 443) ||
-            (query != null && publicId == null && (query.length() > 512 || !query.matches("(?:(?:s|t|ref_src|ref_url|utm_source|utm_medium|utm_campaign)=[a-zA-Z0-9_-]{1,100})(?:&(?:s|t|ref_src|ref_url|utm_source|utm_medium|utm_campaign)=[a-zA-Z0-9_-]{1,100}){0,8}"))) || u.getRawFragment() != null ||
-            !h.matches("[A-Za-z0-9.-]+") || h.indexOf('.') < 0 ||
-            h.matches("[0-9.]+") || h.toLowerCase(Locale.ROOT).matches(".*\\.(localhost|local|internal|test|example|invalid|onion)$"))
-            throw new IOException("Private or unsupported URL");
-        String path = u.getRawPath();
-        if (path != null && !path.isEmpty() && !path.equals("/")) {
-            // Restrict to short public-looking paths. Personalised URLs require local checks.
-            boolean post = (h.equalsIgnoreCase("x.com") || h.equalsIgnoreCase("twitter.com")) && path.matches("/[A-Za-z0-9_]{1,15}/status/[0-9]{1,20}");
-            boolean shortLink = h.toLowerCase(Locale.ROOT).matches("(bit\\.ly|t\\.co|tinyurl\\.com|is\\.gd|cutt\\.ly|rb\\.gy)") &&
-                path.matches("/[A-Za-z0-9_-]{4,16}");
-            boolean publicSlug = path.length() <= 160 &&
-                path.matches("/(?:[a-zA-Z0-9_-]{1,60}/){0,5}[a-zA-Z0-9_-]{1,60}(?:\\.(?:html?|php|aspx))?/?");
-            boolean action = path.toLowerCase(Locale.ROOT).matches(
-                ".*(?:reset|token|login|logout|auth|invite|checkout|payment|reservation|confirm|cancel|delete|transfer|password|session|account|verify|activate|unsubscribe|booking/[^/]+).*");
-            boolean identifier = path.matches(".*[0-9]{6,}.*") ||
-                path.matches(".*/[A-Za-z0-9_-]{32,}(?:/.*)?");
-            if ((!post && !shortLink && !publicSlug) ||
-                (!post && (action || identifier)))
-                throw new IOException("Private path");
-        }
-        return new URI("https", null, h, -1, u.getPath(), publicId, null);
+        // Construct from raw components so percent escapes and query semantics survive unchanged.
+        String raw = "https://" + host + (u.getPort() == 443 ? ":443" : "") +
+            (path == null || path.isEmpty() ? "/" : path) + (kept.length() == 0 ? "" : "?" + kept);
+        return new URI(new URI(raw).toASCIIString());
     }
     public static boolean eligible(String link) {
         try {
@@ -210,7 +269,11 @@ public final class PageCheck {
                         }
                     }
                     if (status.matches("HTTP/1\\.[01] 30[12378](?: .*)?") && !location.isEmpty()) {
-                        uri = permitted(uri.resolve(location).toString());
+                        // URI.resolve drops the last path segment for a query-only reference.
+                        URI next = location.startsWith("?")
+                            ? new URI("https://" + uri.getRawAuthority() + uri.getRawPath() + location)
+                            : uri.resolve(location);
+                        uri = permitted(next.toString());
                         continue;
                     }
                     Matcher code = Pattern.compile("HTTP/1\\.[01] ([0-9]{3})(?: .*)?").matcher(status);
@@ -272,45 +335,85 @@ public final class PageCheck {
     public static final class Outcome {
         public final String[] data;
         public final String detail;
-        Outcome(String[] data, String detail) { this.data = data; this.detail = detail; }
+        /** Stable, non-sensitive code suitable for diagnostic logs. */
+        public final String code;
+        Outcome(String[] data, String code, String detail) {
+            this.data = data;
+            this.code = code;
+            this.detail = detail;
+        }
     }
     private static String localized(boolean hi, String english, String hindi) {
         return hi ? hindi : english;
+    }
+    private static Outcome policyOutcome(PolicyFailure e, boolean hi) {
+        String detail;
+        switch (e.getMessage()) {
+            case "URL contains credentials":
+                detail = localized(hi, "Skipped because the URL contains credentials.", "URL में लॉगिन विवरण होने के कारण जाँच छोड़ी गई।"); break;
+            case "Sensitive or action query parameter":
+            case "Possible private query token":
+                detail = localized(hi, "Skipped because the query may contain private data or trigger an action.", "क्वेरी में निजी जानकारी या कार्रवाई का संकेत होने के कारण जाँच छोड़ी गई।"); break;
+            case "Sensitive or one-click action path":
+                detail = localized(hi, "Skipped because the path may trigger a sensitive action.", "पते से संवेदनशील कार्रवाई संभव होने के कारण जाँच छोड़ी गई।"); break;
+            case "Possible private path token":
+            case "Non-public item identifier":
+            case "Ambiguous repeated identifier":
+                detail = localized(hi, "Skipped because the URL contains a potentially private or ambiguous identifier.", "URL में संभावित निजी या अस्पष्ट पहचान होने के कारण जाँच छोड़ी गई।"); break;
+            case "Fragment contains an application route":
+                detail = localized(hi, "Skipped because this link uses an application route that static HTML cannot verify.", "यह लिंक ऐप के ऐसे मार्ग का उपयोग करता है जिसकी पुष्टि स्थिर HTML से नहीं हो सकती।"); break;
+            case "Possible private booking reference":
+                detail = localized(hi, "Skipped because the path may contain a private booking reference.", "पते में निजी बुकिंग संदर्भ होने की संभावना के कारण जाँच छोड़ी गई।"); break;
+            case "Local or numeric host":
+                detail = localized(hi, "Skipped for privacy because the host is local or numeric.", "स्थानीय या संख्यात्मक पते के कारण निजता की सुरक्षा हेतु जाँच छोड़ी गई।"); break;
+            case "Only public HTTPS URLs on port 443 are supported":
+                detail = localized(hi, "Only public HTTPS URLs on port 443 can be checked.", "केवल पोर्ट 443 के सार्वजनिक HTTPS URL जाँचे जा सकते हैं।"); break;
+            default:
+                detail = localized(hi, "The URL is invalid or exceeds supported limits.", "URL अमान्य है या निर्धारित सीमा से बड़ा है।"); break;
+        }
+        return new Outcome(null, e.code, detail);
     }
     /** Inspect a public page and provide a localized explanation when it cannot be read. */
     public static Outcome inspect(String link, boolean hindi) {
         try {
             permitted(link);
-        } catch (Exception e) {
-            return new Outcome(null, localized(hindi, "Skipped for privacy or unsupported URL.",
-                "निजता या असमर्थित URL के कारण जाँच छोड़ी गई।"));
-        }
-        try {
-            return new Outcome(fetch(link), localized(hindi, "Public HTML retrieved.", "सार्वजनिक HTML प्राप्त हुआ।"));
+            return new Outcome(fetch(link), "OK", localized(hindi, "Public HTML retrieved.", "सार्वजनिक HTML प्राप्त हुआ।"));
+        } catch (PolicyFailure e) {
+            return policyOutcome(e, hindi);
         } catch (Exception e) {
             String message = e.getMessage() == null ? "" : e.getMessage();
             String detail;
+            String code;
             if (e instanceof HttpFailure) {
                 int status = ((HttpFailure)e).status;
+                code = "HTTP_" + status;
                 detail = localized(hindi, "Server returned HTTP " + status + ".", "सर्वर ने HTTP " + status + " लौटाया।");
             } else if (e instanceof UnknownHostException || message.equals("No address") || message.equals("No public IPv4 address")) {
+                code = "DNS_FAILURE";
                 detail = localized(hindi, "DNS could not resolve a public address.", "DNS से सार्वजनिक पता नहीं मिला।");
             } else if (e instanceof SSLException) {
+                code = "TLS_FAILURE";
                 detail = localized(hindi, "TLS connection or certificate verification failed.", "TLS कनेक्शन या प्रमाणपत्र सत्यापन विफल हुआ।");
             } else if (e instanceof SocketTimeoutException || message.contains("Timeout") || message.contains("timeout")) {
+                code = "TIMEOUT";
                 detail = localized(hindi, "The page check timed out.", "पेज की जाँच का समय समाप्त हुआ।");
             } else if (message.contains("too large")) {
+                code = "SIZE_LIMIT";
                 detail = localized(hindi, "The response exceeded the size limit.", "जवाब निर्धारित आकार से बड़ा था।");
-            } else if (message.equals("Restricted address") || message.equals("Private or unsupported URL") || message.equals("Private path")) {
-                detail = localized(hindi, "Skipped a private or unsupported destination.", "निजी या असमर्थित गंतव्य छोड़ा गया।");
+            } else if (message.equals("Restricted address")) {
+                code = "SKIPPED_PRIVACY";
+                detail = localized(hindi, "Skipped because DNS resolved to a restricted address.", "DNS से प्रतिबंधित पता मिलने के कारण जाँच छोड़ी गई।");
             } else if (message.equals("Unsupported content type")) {
+                code = "UNSUPPORTED_CONTENT";
                 detail = localized(hindi, "The server did not return an HTML page.", "सर्वर ने HTML पेज नहीं लौटाया।");
             } else if (message.equals("Too many redirects")) {
+                code = "REDIRECT_LIMIT";
                 detail = localized(hindi, "The page redirected too many times.", "पेज बहुत बार रीडायरेक्ट हुआ।");
             } else {
+                code = "FETCH_FAILURE";
                 detail = localized(hindi, "The public page could not be retrieved.", "सार्वजनिक पेज प्राप्त नहीं हो सका।");
             }
-            return new Outcome(null, detail);
+            return new Outcome(null, code, detail);
         }
     }
     static Checker.Result analyze(String host, String html, boolean hi) {

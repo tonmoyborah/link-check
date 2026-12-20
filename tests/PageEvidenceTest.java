@@ -21,7 +21,7 @@ public final class PageEvidenceTest {
         check(PageCheck.eligible("https://www.ycombinator.com/"));
         check(!PageCheck.eligible("https://news.ycombinator.com/item?id=42&id=43"));
         check(!PageCheck.eligible("https://news.ycombinator.com/item?id=secret"));
-        check(!PageCheck.eligible("https://example.org/item?id=42"));
+        check(PageCheck.eligible("https://example.org/item?id=42"));
         check(!PageCheck.eligible("https://news.ycombinator.com/item?id=42&token=secret"));
         check(PageCheck.inspect("https://127.0.0.1/", false).detail.contains("privacy"));
         check(PageCheck.inspect("https://127.0.0.1/", true).detail.contains("निजता"));
@@ -52,9 +52,46 @@ public final class PageEvidenceTest {
         check(!PageCheck.publicAddress(java.net.InetAddress.getByName("::1")));
         check(!PageCheck.eligible("https://user:pass@example.org/"));
         check(!PageCheck.eligible("https://example.org:8443/"));
-        check(!PageCheck.eligible("https://example.org/path#private"));
+        check(PageCheck.permitted("https://example.org/path#private").toString().equals("https://example.org/path"));
         check(PageCheck.permitted("https://example.org/rooms?utm_source=search").toString()
             .equals("https://example.org/rooms"));
+        check(PageCheck.permitted("https://example.org/news/20241234567890?article=123&lang=en&page=2&utm_campaign=abc#section").toString()
+            .equals("https://example.org/news/20241234567890?article=123&lang=en&page=2"));
+        check(PageCheck.permitted("https://example.org/read/a-very-long-public-article-title-with-many-ordinary-hyphen-separated-words?edition=morning&sort=desc").toString()
+            .equals("https://example.org/read/a-very-long-public-article-title-with-many-ordinary-hyphen-separated-words?edition=morning&sort=desc"));
+        check(PageCheck.permitted("https://example.org/समाचार/दिल्ली?q=caf%C3%A9+news&view=full#top").toString()
+            .equals("https://example.org/%E0%A4%B8%E0%A4%AE%E0%A4%BE%E0%A4%9A%E0%A4%BE%E0%A4%B0/%E0%A4%A6%E0%A4%BF%E0%A4%B2%E0%A5%8D%E0%A4%B2%E0%A5%80?q=caf%C3%A9+news&view=full"));
+        check(PageCheck.permitted("https://example.org/a%2Fb?filter=a%26b&sort=old").toString()
+            .equals("https://example.org/a%2Fb?filter=a%26b&sort=old"));
+        check(PageCheck.eligible("https://example.org/articles/author?author=Smith&zipcode=12345"));
+        check(!PageCheck.eligible("https://example.org/path?access_token=secret"));
+        check(!PageCheck.eligible("https://example.org/path?%74oken=secret"));
+        check(!PageCheck.eligible("https://example.org/unsubscribe?email=a%40b.org"));
+        check(!PageCheck.eligible("https://localhost/path"));
+        check(!PageCheck.eligible("https://127.0.0.1.nip.io/path?token=x"));
+        check(!PageCheck.eligible("https://0x7f.0x0.0x0.0x1/"));
+        check(!PageCheck.eligible("http://example.org/"));
+        check(!PageCheck.eligible("https://example.org/%72eset-password"));
+        check(!PageCheck.eligible("https://example.org/unsubscribe.php?id=123"));
+        check(!PageCheck.eligible("https://example.org/verify-email"));
+        check(!PageCheck.eligible("https://example.org/reset_password"));
+        check(!PageCheck.eligible("https://example.org/magic-link"));
+        check(!PageCheck.eligible("https://example.org/confirm-email"));
+        check(!PageCheck.eligible("https://example.org/booking/AB123456"));
+        check(!PageCheck.eligible("https://example.org/?bookingReference=AB123456"));
+        check(!PageCheck.eligible("https://example.org/?accessToken=secret"));
+        check(!PageCheck.eligible("https://example.org/?q=person%40example.org"));
+        check(!PageCheck.eligible("https://example.org/?q=550e8400-e29b-41d4-a716-446655440000"));
+        check(!PageCheck.eligible("https://example.org/?q=Bearer%20abcdef"));
+        check(!PageCheck.eligible("https://example.org/?q=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc"));
+        check(!PageCheck.eligible("https://example.org/#/article/123"));
+        check(PageCheck.inspect("https://example.org/#!/article/123", false).detail.contains("application route"));
+        check(PageCheck.permitted("https://example.org/article/123456789?utm_campaign=550e8400-e29b-41d4-a716-446655440000&edition=2").toString()
+            .equals("https://example.org/article/123456789?edition=2"));
+        check(PageCheck.eligible("https://example.org/news/confirm-policy-report"));
+        check(PageCheck.inspect("https://example.org/?token=private", false).code.equals("SKIPPED_PRIVACY"));
+        check(PageCheck.inspect("http://example.org/", false).code.equals("SKIPPED_UNSUPPORTED"));
+        check(PageCheck.inspect("https://user:pass@example.org/", true).detail.contains("लॉगिन"));
         check(PageCheck.obtain("https://127.0.0.1/") == null);
         byte[] html = "<title>Example</title>".getBytes(StandardCharsets.UTF_8);
         check(java.util.Arrays.equals(html, PageCheck.readBody(

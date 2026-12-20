@@ -13,6 +13,7 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.TextView;
 import java.lang.reflect.Proxy;
+import java.lang.reflect.Method;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -202,19 +203,102 @@ public final class SmokeRunner extends Instrumentation {
         checks++;
     }
 
+    private Class<?> scanLogClass() throws Exception {
+        return activity.getClassLoader().loadClass("in.linkcheck.app.ScanLog");
+    }
+
+    private String scanReport() throws Exception {
+        return (String) scanLogClass().getMethod("report", Context.class).invoke(null, activity);
+    }
+
+    private void clearScanLog() throws Exception {
+        scanLogClass().getMethod("clear", Context.class).invoke(null, activity);
+    }
+
+    private void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+        checks++;
+    }
+
+    private void checkPrivateReport(String report) {
+        check(!report.contains("://") && !report.contains("ycombinator.com")
+                && !report.contains("example.com") && !report.contains("private.example.test")
+                && !report.contains("PRIVATE_SMOKE_SECRET"),
+                "Diagnostics contain shared address data");
+    }
+
+    private void checkLiveDiagnostics() throws Exception {
+        String report = scanReport();
+        checkPrivateReport(report);
+        check(report.contains("SCAN STARTED") && report.contains("FINAL REVIEWED"),
+                "Live scan diagnostics lack start or outcome");
+        click("Diagnostics");
+        expect("Diagnostics");
+        check(hasPart("Link Check scan diagnostics"), "Diagnostics report was not displayed");
+        click("Clear log");
+        check(hasPart("No scans recorded."), "Clear did not refresh diagnostics");
+        check(scanReport().contains("No scans recorded."), "Clear did not remove scan records");
+        click("Back");
+    }
+
+    private void checkPrivateDiagnostics() throws Exception {
+        Intent privateShare = new Intent(Intent.ACTION_SEND);
+        privateShare.setType("text/plain");
+        privateShare.putExtra(Intent.EXTRA_TEXT, "https://example.com/?token=PRIVATE_SMOKE_SECRET");
+        launch(privateShare);
+        expect("Site address");
+        long end = SystemClock.uptimeMillis() + 150000;
+        String report = "";
+        while (SystemClock.uptimeMillis() < end) {
+            report = scanReport();
+            if (report.contains("FINAL ")) break;
+            SystemClock.sleep(250);
+        }
+        check(report.contains("FINAL "), "Private scan did not finish");
+        checkPrivateReport(report);
+        check(report.contains("PAGE SKIPPED_PRIVACY"), "Private page was not skipped for privacy");
+        runOnMainSync(() -> activity.finish());
+    }
+
+    private void checkLogBounds() throws Exception {
+        clearScanLog();
+        Class<?> log = scanLogClass();
+        Method begin = log.getMethod("begin", Context.class);
+        Method event = log.getMethod("event", String.class, String.class);
+        Object old = begin.invoke(null, activity);
+        event.invoke(old, "https://example.com/PRIVATE_SMOKE_SECRET", "PRIVATE_SMOKE_SECRET");
+        String redacted = scanReport();
+        checkPrivateReport(redacted);
+        check(redacted.contains("UNKNOWN UNKNOWN"), "Unrecognized event values were not redacted");
+        for (int i = 0; i < 25; i++) {
+            Object current = begin.invoke(null, activity);
+            for (int j = 0; j < 40; j++) event.invoke(current, "PAGE", "OK");
+        }
+        String bounded = scanReport();
+        int scans = 0, events = 0;
+        for (String line : bounded.split("\\n")) {
+            if (line.startsWith("Scan ")) scans++;
+            if (line.startsWith("+") && line.contains(" ms ")) events++;
+        }
+        check(scans == 20 && events == 20 * 32, "Diagnostics exceeded or lost bounded history");
+        clearScanLog();
+        event.invoke(old, "FINISH", "COMPLETE");
+        check(scanReport().contains("No scans recorded."), "Late event recreated cleared history");
+    }
+
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
             launch(new Intent(Intent.ACTION_MAIN));
             // The script clears app data before starting.
-            expect("A moment to check a link.");
+            expect("Check a link with confidence.");
             click("हिन्दी");
             expect("लिंक जाँचें, फिर खोलें।");
             runOnMainSync(() -> activity.finish());
             launch(new Intent(Intent.ACTION_MAIN));
             expect("लिंक जाँचें, फिर खोलें।");
             click("English");
-            expect("A moment to check a link.");
+            expect("Check a link with confidence.");
 
             clipboard("This message contains no website address.");
             click("Paste from clipboard");
@@ -259,7 +343,11 @@ public final class SmokeRunner extends Instrumentation {
             expect("Site address");
             expect("www.ycombinator.com");
             expectPublicReview();
+            checkLiveDiagnostics();
             runOnMainSync(() -> activity.finish());
+
+            checkPrivateDiagnostics();
+            checkLogBounds();
 
             Intent empty = new Intent(Intent.ACTION_SEND);
             empty.setType("text/plain");
