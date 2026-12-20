@@ -222,12 +222,13 @@ public final class PageCheck {
             if (addresses.length == 0) throw new IOException("No address");
             InetAddress selected = null;
             for (InetAddress address : addresses) {
-                if (!publicAddress(address))
-                    throw new PolicyFailure("RESTRICTED_ADDRESS", "DNS resolved to a restricted address.");
+                if (!publicAddress(address)) continue;
                 if (selected == null || (selected instanceof Inet6Address && address instanceof Inet4Address))
                     selected = address;
             }
-            try (Socket raw = new Socket(Proxy.NO_PROXY)) {
+            if (selected == null)
+                throw new PolicyFailure("RESTRICTED_ADDRESS", "DNS resolved only to restricted addresses.");
+            try (Socket raw = new Socket()) {
                 raw.connect(new InetSocketAddress(selected, port), 3000);
                 raw.setSoTimeout(3000);
                 try (Socket connection = secure

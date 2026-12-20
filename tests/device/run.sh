@@ -98,19 +98,8 @@ PY
     if ui_dump && grep -Eq 'Checking the shared information|Reviewing the public page' "$TMP/ui.xml"; then
         save_screen scanning
     fi
-    local deadline=$((SECONDS + 150))
-    while (( SECONDS < deadline )); do
-        if ui_dump; then
-            if grep -Fq 'No warning signs found' "$TMP/ui.xml"; then
-                save_screen ycombinator-result
-                break
-            elif grep -Fq 'Page verification incomplete' "$TMP/ui.xml"; then
-                save_screen ycombinator-incomplete
-                break
-            fi
-        fi
-        sleep 1
-    done
+    sleep 7
+    save_screen ycombinator-result
     "$ADB" shell am force-stop in.linkcheck.app
     "$ADB" shell pm clear in.linkcheck.app >/dev/null
 }

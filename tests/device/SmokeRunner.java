@@ -116,8 +116,9 @@ public final class SmokeRunner extends Instrumentation {
     // This is deliberately a real share and public HTTPS fetch. The review label
     // is emitted only after the fetched HTML has passed through BrowserReview
     // and Investigator. Do not substitute the fixture for this check.
-    private void expectPublicReview(String host) {
+    private void expectPublicReview(String host) throws Exception {
         long end = SystemClock.uptimeMillis() + 150000;
+        long finalDeadline = Long.MAX_VALUE;
         while (SystemClock.uptimeMillis() < end) {
             boolean reviewedTitle = has("No warning signs found");
             boolean reviewedHost = hasReviewHost(host);
@@ -126,6 +127,12 @@ public final class SmokeRunner extends Instrumentation {
                 checks++;
                 return;
             }
+            // FINAL is logged before the UI finishes rendering. Allow a short
+            // rendering window, then report the terminal result immediately.
+            if (finalDeadline == Long.MAX_VALUE && scanReport().contains("FINAL ")) {
+                finalDeadline = SystemClock.uptimeMillis() + 5000;
+            }
+            if (SystemClock.uptimeMillis() >= finalDeadline) break;
             SystemClock.sleep(250);
         }
         // Report only fixed labels and booleans. Never dump arbitrary page
@@ -151,17 +158,41 @@ public final class SmokeRunner extends Instrumentation {
                 + (states.length() == 0 ? "none" : states.toString()));
     }
 
+    private void sendSanitizedReport() {
+        try {
+            StringBuilder events = new StringBuilder("\nLive scan diagnostics (events only)\n");
+            for (String line : scanReport().split("\\n")) {
+                if (line.matches("\\+[0-9]{1,12} ms [A-Z_]{1,32} [A-Z0-9_]{1,32}")) {
+                    events.append(line).append('\n');
+                }
+            }
+            Bundle progress = new Bundle();
+            progress.putString("stream", events.toString());
+            sendStatus(0, progress);
+        } catch (Exception ignored) {
+            // Diagnostics must not mask the original test failure.
+        }
+    }
+
     // Each marker and address is a fixed test case. Never print fetched content.
     private void liveShare(String address, String host, String marker) throws Exception {
+        clearScanLog();
         Intent live = new Intent(Intent.ACTION_SEND);
         live.setType("text/plain");
         live.putExtra(Intent.EXTRA_TEXT, address);
-        launch(live);
-        expect("Site address");
-        expect(host);
-        expectPublicReview(host);
-        checkLiveDiagnostics();
-        runOnMainSync(() -> activity.finish());
+        boolean reported = false;
+        try {
+            launch(live);
+            expect("Site address");
+            expect(host);
+            expectPublicReview(host);
+            sendSanitizedReport();
+            reported = true;
+            checkLiveDiagnostics();
+        } finally {
+            if (!reported) sendSanitizedReport();
+            if (activity != null) runOnMainSync(() -> activity.finish());
+        }
         Bundle progress = new Bundle();
         progress.putString("stream", "\n" + marker + "\n");
         sendStatus(0, progress);
@@ -272,14 +303,18 @@ public final class SmokeRunner extends Instrumentation {
         Intent share = new Intent(Intent.ACTION_SEND);
         share.setType("text/plain");
         share.putExtra(Intent.EXTRA_TEXT, "https://www.ycombinator.com/?token=PRIVATE_SMOKE_SECRET");
-        launch(share);
-        expect("Site address");
-        expectPublicReview("www.ycombinator.com");
-        String report = awaitFinalReport();
-        checkPrivateReport(report);
-        check(report.contains("PAGE STARTED") && report.contains("PAGE OK")
-                && report.contains("FINAL REVIEWED"), "Synthetic token page was not reviewed");
-        runOnMainSync(() -> activity.finish());
+        try {
+            launch(share);
+            expect("Site address");
+            expectPublicReview("www.ycombinator.com");
+            String report = awaitFinalReport();
+            checkPrivateReport(report);
+            check(report.contains("PAGE STARTED") && report.contains("PAGE OK")
+                    && report.contains("FINAL REVIEWED"), "Synthetic token page was not reviewed");
+        } finally {
+            sendSanitizedReport();
+            if (activity != null) runOnMainSync(() -> activity.finish());
+        }
     }
 
     private void checkWarningDiagnostics() throws Exception {
@@ -287,15 +322,19 @@ public final class SmokeRunner extends Instrumentation {
         Intent share = new Intent(Intent.ACTION_SEND);
         share.setType("text/plain");
         share.putExtra(Intent.EXTRA_TEXT, "https://example.com/app.apk");
-        launch(share);
-        expect("Don’t install this file");
-        String report = awaitFinalReport();
-        checkPrivateReport(report);
-        check(report.contains("PAGE STARTED") && (report.contains("PAGE HTTP_404") || report.contains("PAGE OK")),
-                "Warning page did not receive a public HTTP response");
-        check(report.contains("FINAL STOP"), "Page retrieval lost the initial stop warning");
-        expect("Don’t install this file");
-        runOnMainSync(() -> activity.finish());
+        try {
+            launch(share);
+            expect("Don’t install this file");
+            String report = awaitFinalReport();
+            checkPrivateReport(report);
+            check(report.contains("PAGE STARTED") && (report.contains("PAGE HTTP_404") || report.contains("PAGE OK")),
+                    "Warning page did not receive a public HTTP response");
+            check(report.contains("FINAL STOP"), "Page retrieval lost the initial stop warning");
+            expect("Don’t install this file");
+        } finally {
+            sendSanitizedReport();
+            if (activity != null) runOnMainSync(() -> activity.finish());
+        }
     }
 
     private void checkLogBounds() throws Exception {
