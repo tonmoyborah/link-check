@@ -19,6 +19,46 @@ public final class InvestigatorTest {
         count += 2;
     }
     public static void main(String[] args) {
+        String companyUrl = "https://www.linkedin.com/company/linkedin/";
+        JSONObject company = new JSONObject();
+        company.put("title", "LinkedIn | LinkedIn");
+        company.put("headings", new org.json.JSONArray().put("About us").put("Sign in to your account"));
+        String publicText = "34,971,839 followers. About us. " +
+            new String(new char[1100]).replace('\0', 'x');
+        company.put("text", publicText);
+        JSONObject login = new JSONObject().put("action", "https://www.linkedin.com/uas/login-submit")
+            .put("fields", new org.json.JSONArray().put(new JSONObject().put("type", "password")));
+        company.put("forms", new org.json.JSONArray().put(login));
+        check(companyUrl, company.toString(), "REVIEWED", false);
+        check("https://www.linkedin.com/in/linkedin/", company.toString(), "INCOMPLETE", false);
+        company.put("text", "About us. " + new String(new char[1100]).replace('\0', 'x'));
+        check(companyUrl, company.toString(), "INCOMPLETE", false);
+        company.put("text", publicText);
+        login.put("action", "https://www.linkedin.com/other-submit");
+        check(companyUrl, company.toString(), "INCOMPLETE", false);
+        login.put("action", "https://other.example/uas/login-submit");
+        check(companyUrl, company.toString(), "SUSPICIOUS", false);
+        login.put("action", "https://www.linkedin.com/uas/login-submit");
+        login.put("submits", new org.json.JSONArray().put(new JSONObject().put("formaction", "/other-submit")));
+        check(companyUrl, company.toString(), "INCOMPLETE", false);
+        login.remove("submits");
+        company.put("dynamicShell", true);
+        check(companyUrl, company.toString(), "INCOMPLETE", false);
+        company.remove("dynamicShell");
+        company.put("text", publicText + ". Send your OTP to our agent.");
+        check(companyUrl, company.toString(), "STOP", false);
+        company.put("text", publicText);
+        wall(companyUrl, "https://www.linkedin.com/authwall", company.toString(), "LinkedIn sign-in wall");
+        String wrapper = "https://www.linkedin.com/redir/redirect?url=https%3A%2F%2Fcareers%2Elinkedin%2Ecom&urlhash=smMo&trk=about_website";
+        redirect(wrapper, "https://careers.linkedin.com", "REVIEWED");
+        redirect(wrapper + "&url=https%3A%2F%2Fcareers.linkedin.com", "https://careers.linkedin.com", "SUSPICIOUS");
+        redirect(wrapper + "&%75rl=https%3A%2F%2Fcareers.linkedin.com", "https://careers.linkedin.com", "SUSPICIOUS");
+        redirect(wrapper.replace("www.linkedin.com", "www.linkedin.com.evil.example"), "https://careers.linkedin.com", "SUSPICIOUS");
+        redirect(wrapper.replace("careers%2Elinkedin%2Ecom", "evil.example"), "https://careers.linkedin.com", "SUSPICIOUS");
+        redirect(wrapper.replace("careers%2Elinkedin%2Ecom", "user%40careers.linkedin.com"), "https://careers.linkedin.com", "SUSPICIOUS");
+        redirect(wrapper.replace("https%3A", "http%3A"), "https://careers.linkedin.com", "SUSPICIOUS");
+        redirect(wrapper.replace("/redir/redirect?", "/redir/other?"), "https://careers.linkedin.com", "SUSPICIOUS");
+        redirect(wrapper, "https://careers.linkedin.com/other", "SUSPICIOUS");
         wall("https://www.linkedin.com/in/example", "https://www.linkedin.com/authwall?trk=public",
             "{\"title\":\"Sign Up | LinkedIn\",\"text\":\"Agree & Join LinkedIn. Continue to join or sign in. Browse our professional network and connect with colleagues around the world.\"}", "LinkedIn sign-in wall");
         wall("https://www.linkedin.com/in/example", "https://www.linkedin.com/in/example",
@@ -70,5 +110,14 @@ public final class InvestigatorTest {
         check("https://example.org/", "{\"dynamicShell\":true,\"text\":\"Our public travel information page contains general advice about hotels and transportation in several cities.\"}", "INCOMPLETE", false);
         check("https://example.org/", "{\"dynamicShell\":true,\"text\":\"Send your OTP to our agent.\"}", "STOP", false);
         System.out.println(count + " investigator checks passed");
+    }
+    private static void redirect(String target, String label, String level) {
+        JSONObject link = new JSONObject();
+        link.put("href", target);
+        link.put("label", label);
+        JSONObject evidence = new JSONObject();
+        evidence.put("links", new org.json.JSONArray().put(link));
+        evidence.put("text", "The public company directory provides details about careers and professional opportunities for interested visitors.");
+        check("https://example.org/", evidence.toString(), level, false);
     }
 }

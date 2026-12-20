@@ -43,10 +43,59 @@ public final class Investigator {
             return host(new URI(base).resolve(action).toString());
         } catch (Exception ignored) { return ""; }
     }
+    private static boolean linkedinLoginSubmit(String base, String action, String pageHost) {
+        try {
+            URI resolved = new URI(base).resolve(action);
+            String destination = lower(resolved.getHost());
+            return "https".equalsIgnoreCase(resolved.getScheme()) && resolved.getRawUserInfo() == null
+                && resolved.getPort() == -1 && sameHost(destination, pageHost)
+                && (destination.equals("www.linkedin.com") || destination.equals("linkedin.com"))
+                && "/uas/login-submit".equals(resolved.getRawPath());
+        } catch (Exception ignored) { return false; }
+    }
     private static boolean sameHost(String a, String b) {
         if (a.startsWith("www.")) a = a.substring(4);
         if (b.startsWith("www.")) b = b.substring(4);
         return a.equals(b);
+    }
+    private static boolean linkedinRedirectMatches(String target, String label) {
+        try {
+            URI wrapper = new URI(target);
+            if (!"https".equalsIgnoreCase(wrapper.getScheme()) || !"www.linkedin.com".equalsIgnoreCase(wrapper.getHost())
+                    || wrapper.getRawUserInfo() != null || wrapper.getPort() != -1
+                    || !"/redir/redirect".equals(wrapper.getRawPath()) || wrapper.getRawFragment() != null
+                    || wrapper.getRawQuery() == null || wrapper.getRawQuery().contains(";")) return false;
+            String destination = null;
+            for (String pair : wrapper.getRawQuery().split("&", -1)) {
+                String[] parts = pair.split("=", 2);
+                String key = java.net.URLDecoder.decode(parts[0], "UTF-8");
+                if ("url".equalsIgnoreCase(key)) {
+                    if (!"url".equals(key) || destination != null || parts.length != 2) return false;
+                    destination = java.net.URLDecoder.decode(parts[1], "UTF-8");
+                }
+            }
+            if (destination == null) return false;
+            URI actual = new URI(destination);
+            URI shown = new URI(label);
+            if (!secureLinkedinDestination(actual) || !secureLinkedinDestination(shown)) return false;
+            String actualPath = actual.getRawPath();
+            String shownPath = shown.getRawPath();
+            if (actualPath == null || actualPath.isEmpty()) actualPath = "/";
+            if (shownPath == null || shownPath.isEmpty()) shownPath = "/";
+            return actual.getHost().equalsIgnoreCase(shown.getHost()) && actualPath.equals(shownPath)
+                && java.util.Objects.equals(actual.getRawQuery(), shown.getRawQuery())
+                && java.util.Objects.equals(actual.getRawFragment(), shown.getRawFragment());
+        } catch (Exception ignored) { return false; }
+    }
+    private static boolean linkedinRedirect(String target) {
+        try {
+            URI uri = new URI(target);
+            return "www.linkedin.com".equalsIgnoreCase(uri.getHost()) && "/redir/redirect".equals(uri.getRawPath());
+        } catch (Exception ignored) { return false; }
+    }
+    private static boolean secureLinkedinDestination(URI uri) {
+        return "https".equalsIgnoreCase(uri.getScheme()) && uri.getRawUserInfo() == null
+            && uri.getPort() == -1 && uri.getHost() != null && under(lower(uri.getHost()), "linkedin.com");
     }
     private static boolean under(String host, String domain) {
         return host.equals(domain) || host.endsWith("." + domain);
@@ -89,6 +138,7 @@ public final class Investigator {
             JSONArray links = e.optJSONArray("links");
             JSONArray forms = e.optJSONArray("forms");
             boolean credentials = false, payment = false, external = false, deceptive = false, whatsapp = false;
+            boolean allSensitiveFormsAreLinkedinLogin = true;
             boolean apk = false, upi = false;
             StringBuilder headings = new StringBuilder(title);
             JSONArray headingList = e.optJSONArray("headings");
@@ -130,11 +180,16 @@ public final class Investigator {
                     JSONObject submit = submits.optJSONObject(j);
                     if (submit == null || submit.optBoolean("disabled", false)) continue;
                     activeSubmit = true;
+                    String submitAction = submit.optString("formaction", "");
+                    if (sensitive && !linkedinLoginSubmit(finalUrl, submitAction.isEmpty() ? form.optString("action", "") : submitAction, h))
+                        allSensitiveFormsAreLinkedinLogin = false;
                     String destination = actionHost(finalUrl, submit.optString("formaction", ""));
                     if (submit.optString("formaction", "").isEmpty()) destination = actionHost;
                     external |= sensitive && !destination.isEmpty() && !sameHost(destination, h)
                         && !destination.endsWith("." + h);
                 }
+                if (sensitive && !activeSubmit && !linkedinLoginSubmit(finalUrl, form.optString("action", ""), h))
+                    allSensitiveFormsAreLinkedinLogin = false;
                 if (!activeSubmit) external |= sensitive && !actionHost.isEmpty() && !sameHost(actionHost, h)
                     && !actionHost.endsWith("." + h);
             }
@@ -150,7 +205,11 @@ public final class Investigator {
                     || lower(target).startsWith("whatsapp://send");
                 if (label.startsWith("https://") || label.startsWith("http://")) {
                     String shown = host(label);
-                    if (!shown.isEmpty() && !dest.isEmpty() && !sameHost(shown, dest)) deceptive = true;
+                    if (!shown.isEmpty() && !dest.isEmpty()) {
+                        if (linkedinRedirect(target)) {
+                            if (!linkedinRedirectMatches(target, link.optString("label", link.optString("text", "")))) deceptive = true;
+                        } else if (!sameHost(shown, dest)) deceptive = true;
+                    }
                 }
             }
             if (credentials && external) return result("SUSPICIOUS", hi,
@@ -251,6 +310,15 @@ public final class Investigator {
             // A wall or error can contain substantial navigation and marketing text.
             // Check it after the stronger warnings above, before any reviewed result.
             String finalPath = path(finalUrl);
+            boolean aboutUs = false;
+            if (headingList != null) for (int i = 0; i < headingList.length(); i++)
+                aboutUs |= "about us".equals(lower(headingList.optString(i)).trim());
+            boolean publicLinkedinCompany = (h.equals("www.linkedin.com") || h.equals("linkedin.com"))
+                && sameHost(originalHost, h) && finalPath.matches("/company/[^/]+/?")
+                && path(originalUrl).equals(finalPath)
+                && title.trim().matches(".+ \\| linkedin") && aboutUs
+                && java.util.regex.Pattern.compile("\\b[0-9][0-9,.]*[kmb]?\\s+followers\\b").matcher(text).find()
+                && text.trim().length() > 1000 && credentials && allSensitiveFormsAreLinkedinLogin;
             if (under(h, "linkedin.com") && (finalPath.matches(".*/(?:authwall|checkpoint|uas/login|start/join)(?:/.*)?$")
                     || h.equals("auth.linkedin.com") || title.startsWith("sign up | linkedin")
                     && has(content, "agree & join", "continue to join or sign in"))) return result("INCOMPLETE", hi,
@@ -270,7 +338,7 @@ public final class Investigator {
                         "Check the item in the official Amazon app or website.",
                         "वस्तु को आधिकारिक Amazon ऐप या वेबसाइट पर जाँचें।");
             }
-            if (loginPath(finalPath) || headingList != null && has(heading, "sign in to your account", "log in to your account")
+            if (loginPath(finalPath) || !publicLinkedinCompany && headingList != null && has(heading, "sign in to your account", "log in to your account")
                     || title.matches("(?:sign in|log in|login|sign-in)(?:\\s*[-|–—:].*)?"))
                 return result("INCOMPLETE", hi, "Sign-in page reached", "साइन इन पेज खुला",
                     "The destination requires sign-in. The requested content could not be reviewed.",
@@ -287,8 +355,9 @@ public final class Investigator {
                     "Check the address or find the page through the official website.",
                     "पता जाँचें या आधिकारिक वेबसाइट पर पेज खोजें।");
             if (e.optBoolean("dynamicShell", false) || originalHost.isEmpty() || under(h, "x.com") || under(h, "twitter.com") ||
-                text.trim().length() < 80 || credentials ||
-                has(heading, "enable javascript", "access denied", "checking your browser", "log in to", "sign in to", "captcha") ||
+                text.trim().length() < 80 || credentials && !publicLinkedinCompany ||
+                has(heading, "enable javascript", "access denied", "checking your browser", "captcha") ||
+                !publicLinkedinCompany && has(heading, "log in to", "sign in to") ||
                 (text.trim().length() < 300 && (has(text, "enable javascript", "access denied",
                 "checking your browser", "captcha") || text.trim().startsWith("log in to")
                 || text.trim().startsWith("sign in to")))) return incomplete(hi);
