@@ -235,6 +235,23 @@ public final class SmokeRunner extends Instrumentation {
         throw new AssertionError("Missing review UI label: " + text);
     }
 
+    private void expectReviewedWarning() {
+        String[] titles = {
+            "Credentials sent to another site", "A link shows a different address",
+            "Possible business impersonation", "Request to share a banking code",
+            "Payment requested to receive money", "App download with sensitive request",
+            "Booking payment needs confirmation", "Pressured payment request"
+        };
+        long end = SystemClock.uptimeMillis() + 10000;
+        while (SystemClock.uptimeMillis() < end) {
+            for (String title : titles) {
+                if (has(title)) { checks++; return; }
+            }
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Reviewed warning was not displayed");
+    }
+
     // Exercise the actual Android share payload and public retrieval. Only
     // fixed event codes are printed. An unavailable page must remain scoped.
     private void scopedShare(Intent share, String host, String name, boolean missingPage)
@@ -250,8 +267,13 @@ public final class SmokeRunner extends Instrumentation {
                     "Share did not finish");
             check(report.contains("PAGE STARTED") || report.contains("PAGE SKIPPED_"),
                     "Share did not attempt page inspection or record privacy scope");
-            boolean exactReviewed = report.contains(" ms PAGE OK")
-                    && report.contains(" ms BROWSER COMPLETED") && report.contains(" ms ANALYZER REVIEWED");
+            boolean browserCompleted = report.contains(" ms PAGE OK")
+                    && report.contains(" ms BROWSER COMPLETED");
+            boolean reviewedClear = browserCompleted && report.contains(" ms ANALYZER REVIEWED");
+            boolean reviewedWarning = browserCompleted &&
+                    ((report.contains(" ms ANALYZER SUSPICIOUS") && report.contains(" ms FINAL SUSPICIOUS"))
+                    || (report.contains(" ms ANALYZER STOP") && report.contains(" ms FINAL STOP")));
+            boolean exactReviewed = reviewedClear || reviewedWarning;
             if (!exactReviewed) {
                 check(!report.contains(" ms FINAL REVIEWED"), "Unreviewed exact page received a reviewed verdict");
                 check(report.contains(" ms HOMEPAGE STARTED"), "Homepage review was not attempted");
@@ -264,6 +286,10 @@ public final class SmokeRunner extends Instrumentation {
                 check(!has("No warning signs found"), "Unverified exact page showed a reassuring verdict");
             } else {
                 expectPart("Page reviewed at ");
+                if (reviewedWarning) {
+                    expectReviewedWarning();
+                    check(!has("No warning signs found"), "Reviewed warning showed a reassuring verdict");
+                }
             }
             if (missingPage) {
                 check(report.contains(" ms PAGE HTTP_404"), "Missing page did not return HTTP 404");

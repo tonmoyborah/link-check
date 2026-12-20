@@ -245,7 +245,7 @@ public final class PageCheck {
                     if (path == null || path.isEmpty()) path = "/";
                     if (uri.getRawQuery() != null) path += "?" + uri.getRawQuery();
                     connection.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: " + uri.getRawAuthority() +
-                        "\r\nAccept: text/html,application/xhtml+xml;q=0.9\r\nAccept-Encoding: gzip\r\nUser-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 LinkCheck/0.5.1\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                        "\r\nAccept: text/html,application/xhtml+xml;q=0.9\r\nAccept-Encoding: gzip\r\nUser-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 LinkCheck/0.6.0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                     // Bound slow headers and response bytes, including chunk framing.
                     InputStream in = new BoundedInput(connection.getInputStream(), deadline, 1100000);
                     String status = line(in);
