@@ -316,6 +316,7 @@ public final class MainActivity extends Activity {
         final String link = targets.get(index);
         final String context = targets.size() > 1 ? link : shared;
         final boolean hostOnly = hostRecovery || Checker.partialLink(link) || malformedHostLink(link);
+        final String address = malformedHostLink(link) ? HomeReview.origin(link) : link;
         scopeOnly = hostOnly;
         final boolean language = hindi;
         final int ticket = generation;
@@ -323,7 +324,7 @@ public final class MainActivity extends Activity {
         activeLog = log;
         log.event("SCAN", "STARTED");
         log.event("INPUT", "RECOGNIZED");
-        try { result = Checker.quick(link, language); }
+        try { result = Checker.quick(address, language); }
         catch (RuntimeException ignored) { result = null; }
         log.event("QUICK", resultCode(result));
         addressResult = result;
@@ -343,8 +344,8 @@ public final class MainActivity extends Activity {
         pending = worker.submit(() -> {
             Checker.Result deep = null;
             String rep = "UNAVAILABLE", platformName = "";
-            String site = Checker.displayHost(link);
-            try { deep = Checker.deep(link, context, language); } catch (RuntimeException ignored) { }
+            String site = displaySite(address);
+            try { deep = Checker.deep(address, context, language); } catch (RuntimeException ignored) { }
             log.event("DEEP", resultCode(deep));
             try (java.io.InputStream bundled = getAssets().open("phishing-sha256.bin")) {
                 rep = Reputation.check(new java.io.File(getFilesDir(), "phishing-index.bin"), bundled, site);
@@ -375,7 +376,7 @@ public final class MainActivity extends Activity {
             log.event("REPUTATION_UPDATED", reputationCode(finalRep));
             historyWorker.submit(() -> {
                 String checked = "";
-                try { if (PageCheck.eligible(link)) checked = DomainHistory.check(site, language); } catch (RuntimeException ignored) { }
+                try { if (PageCheck.eligible(address)) checked = DomainHistory.check(site, language); } catch (RuntimeException ignored) { }
                 log.event("DOMAIN", checked.isEmpty() ? "UNAVAILABLE" : "FOUND");
                 final String value = checked;
                 runOnUiThread(() -> {
@@ -510,11 +511,18 @@ public final class MainActivity extends Activity {
     }
 
     private static boolean malformedHostLink(String link) {
-        try { new java.net.URI(link); return false; }
-        catch (Exception ignored) {
+        if (!Checker.displayHost(link).isEmpty()) return false;
+        String origin = HomeReview.origin(link);
+        return origin != null && !origin.isEmpty();
+    }
+
+    private static String displaySite(String link) {
+        String host = Checker.displayHost(link);
+        if (host == null || host.isEmpty()) {
             String origin = HomeReview.origin(link);
-            return origin != null && !origin.isEmpty();
+            if (origin != null && !origin.isEmpty()) host = Checker.displayHost(origin);
         }
+        return host == null ? "" : host;
     }
 
     private void finishReview(int ticket, ScanLog log, Checker.Result finding, String detail) {
@@ -874,7 +882,7 @@ public final class MainActivity extends Activity {
 
     private String host(int index) {
         String h;
-        try { h = Checker.displayHost(targets.get(index)); }
+        try { h = displaySite(targets.get(index)); }
         catch (RuntimeException ignored) { h = ""; }
         return h == null || h.trim().isEmpty() ? tr("Unknown site", "अज्ञात साइट") : h;
     }
