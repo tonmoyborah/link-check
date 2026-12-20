@@ -24,7 +24,7 @@ public final class ScanLog {
     private static final Set<String> STAGES = new HashSet<>(Arrays.asList(
         "START", "VALIDATE", "REPUTATION", "PAGE", "DOMAIN", "FINISH", "CANCEL", "ERROR",
         "SCAN", "INPUT", "QUICK", "DEEP", "REPUTATION_UPDATED", "BROWSER", "ANALYZER",
-        "FINAL", "REDIRECT"
+        "FINAL", "REDIRECT", "DOMAIN", "PAGE_HOP"
     ));
     private static final Set<String> CODES = new HashSet<>(Arrays.asList(
         "STARTED", "OK", "SKIPPED", "TIMEOUT", "FAILED", "SAFE", "WARNING",
@@ -33,7 +33,8 @@ public final class ScanLog {
         "SIZE_LIMIT", "UNSUPPORTED_CONTENT", "REDIRECT_LIMIT", "FETCH_FAILURE",
         "TOO_LARGE", "NO_LINK", "RECOGNIZED", "STOP", "SUSPICIOUS", "MATCH",
         "INCOMPLETE", "REVIEWED", "OTHER", "HIT", "STALE_HIT", "CLEAR", "FOUND",
-        "SKIPPED_WARNING", "ERROR", "COMPLETED"
+        "SKIPPED_WARNING", "ERROR", "COMPLETED", "FETCH_FAILURE", "INVALID_URL",
+        "UNSUPPORTED_SCHEME", "UNSUPPORTED_PORT", "RESTRICTED_ADDRESS", "USERINFO_UNSUPPORTED"
     ));
 
     private final SharedPreferences preferences;

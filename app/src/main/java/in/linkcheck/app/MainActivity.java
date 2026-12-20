@@ -85,6 +85,7 @@ public final class MainActivity extends Activity {
     private boolean inputScreen = true;
     private boolean oversized;
     private String draft = "";
+    private FrameLayout contentShell;
     private ScrollView scroll;
     private LinearLayout page;
     private EditText input;
@@ -314,7 +315,6 @@ public final class MainActivity extends Activity {
         catch (RuntimeException ignored) { result = null; }
         log.event("QUICK", resultCode(result));
         addressResult = result;
-        final Checker.Result initialResult = result;
         checking = true;
         scanStage = 0;
         animateResult = false;
@@ -374,31 +374,27 @@ public final class MainActivity extends Activity {
             });
             try { platformName = Checker.platform(site); } catch (RuntimeException ignored) { }
             final String finalPlatform = platformName;
-            final boolean blocked = "HIT".equals(finalRep) || "STALE_HIT".equals(finalRep)
-                || (localResult != null && "STOP".equals(localResult.level))
-                || ("STOP".equals(initialResult == null ? "" : initialResult.level));
             String[] obtained = null;
             String inspectionDetail = "";
-            if (blocked) log.event("PAGE", "SKIPPED_WARNING");
-            if (!blocked) {
-                runOnUiThread(() -> {
-                    if (ticket == generation && !isDestroyed()) {
-                        reviewing = true;
-                        scanStage = 1;
-                        render();
+            runOnUiThread(() -> {
+                if (ticket == generation && !isDestroyed()) {
+                    reviewing = true;
+                    scanStage = 1;
+                    if (!diagnostics) render();
+                }
+            });
+            log.event("PAGE", "STARTED");
+            try {
+                PageCheck.Outcome outcome = PageCheck.inspect(link, language);
+                if (outcome != null) {
+                    if (outcome.hops != null) {
+                        for (String hop : outcome.hops) log.event("PAGE_HOP", hop);
                     }
-                });
-                log.event("PAGE", "STARTED");
-                try {
-                    PageCheck.Outcome outcome = PageCheck.inspect(link, language);
-                    if (outcome != null) {
-                        log.event("PAGE", outcome.code);
-                        obtained = outcome.data;
-                        inspectionDetail = outcome.detail == null ? "" : outcome.detail;
-                    }
-                    else log.event("PAGE", "UNAVAILABLE");
-                } catch (RuntimeException ignored) { log.event("PAGE", "ERROR"); }
-            }
+                    log.event("PAGE", outcome.code);
+                    obtained = outcome.data;
+                    inspectionDetail = outcome.detail == null ? "" : outcome.detail;
+                } else log.event("PAGE", "UNAVAILABLE");
+            } catch (RuntimeException ignored) { log.event("PAGE", "ERROR"); }
             final String[] pageData = obtained;
             final String inspectionFailure = inspectionDetail;
             Checker.Result redirected = null;
@@ -439,13 +435,9 @@ public final class MainActivity extends Activity {
                 if (finalRedirect != null) {
                     pageEvidence = tr("Destination · ", "अंतिम पता · ") + Checker.displayHost(pageData[0]);
                     if (result == null || severity(finalRedirect.level) > severity(result.level)) result = finalRedirect;
-                    if ("STOP".equals(finalRedirect.level)) {
-                        finishReview(ticket, log, null, pageEvidence);
-                        return;
-                    }
                 }
                 if (pageData == null || pageData.length < 2) {
-                    finishReview(ticket, log, null, blocked ? tr("Public page inspection skipped due to a warning.", "चेतावनी के कारण सार्वजनिक पेज की जाँच छोड़ी गई।") : !inspectionFailure.isEmpty() ? inspectionFailure : tr("Public page inspection could not finish.", "सार्वजनिक पेज की जाँच पूरी नहीं हो सकी।"));
+                    finishReview(ticket, log, null, !inspectionFailure.isEmpty() ? inspectionFailure : tr("Public page inspection could not finish.", "सार्वजनिक पेज की जाँच पूरी नहीं हो सकी।"));
                     return;
                 }
                 try {
@@ -461,10 +453,11 @@ public final class MainActivity extends Activity {
                             catch (RuntimeException ignored) { }
                             log.event("ANALYZER", resultCode(finding));
                             final Checker.Result reviewedResult = finding;
+                            boolean routeUnreviewed = fragmentRoute(link) || fragmentRoute(pageData[0]);
                             runOnUiThread(() -> finishReview(ticket, log, reviewedResult,
-                                evidence == null || evidence.isEmpty() || reviewedResult == null
+                                routeUnreviewed ? tr("The fragment route remains unverified. Only the base page can be inspected.", "फ़्रैगमेंट का मार्ग अपुष्ट है। केवल मूल पेज की जाँच संभव है।") : evidence == null || evidence.isEmpty() || reviewedResult == null
                                 ? tr("Browser review unavailable or timed out.", "ब्राउज़र जाँच उपलब्ध नहीं है या समय समाप्त हुआ।")
-                                : tr("Page reviewed at ", "पेज की जाँच हुई ") + Checker.displayHost(pageData[0])));
+                                : tr("Page reviewed at ", "पेज की जाँच हुई ") + Checker.displayHost(pageData[0]), routeUnreviewed));
                         });
                     });
                 } catch (RuntimeException ignored) {
@@ -491,8 +484,20 @@ public final class MainActivity extends Activity {
         return "UNAVAILABLE";
     }
 
+    private static boolean fragmentRoute(String link) {
+        try {
+            String fragment = new java.net.URI(link).getFragment();
+            return fragment != null && (fragment.startsWith("/") || fragment.startsWith("!/"));
+        } catch (Exception ignored) { return false; }
+    }
+
     private void finishReview(int ticket, ScanLog log, Checker.Result finding, String detail) {
+        finishReview(ticket, log, finding, detail, false);
+    }
+
+    private void finishReview(int ticket, ScanLog log, Checker.Result finding, String detail, boolean routeUnreviewed) {
         if (ticket != generation || isFinishing() || isDestroyed()) return;
+        if (routeUnreviewed && finding != null && "REVIEWED".equals(finding.level)) finding = null;
         if (finding != null && "INCOMPLETE".equals(finding.level)) {
             detail = finding.reason;
             finding = null;
@@ -563,6 +568,14 @@ public final class MainActivity extends Activity {
         outer.addView(page, new LinearLayout.LayoutParams(max, ViewGroup.LayoutParams.WRAP_CONTENT));
         pad(page, 20, 12, 20, 28);
         scroll.addView(outer);
+        if (contentShell == null) {
+            contentShell = new FrameLayout(this);
+            contentShell.setBackgroundColor(BG);
+            setContentView(contentShell);
+        }
+        // Keep the activity content root attached while a browser review is running.
+        // BrowserReview attaches its temporary WebView to that root.
+        contentShell.removeAllViews();
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             FrameLayout frame = new FrameLayout(this);
             frame.setBackgroundColor(BG);
@@ -573,9 +586,9 @@ public final class MainActivity extends Activity {
                 v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
                 return WindowInsets.CONSUMED;
             });
-            setContentView(frame);
+            contentShell.addView(frame, new FrameLayout.LayoutParams(width(), width()));
             frame.requestApplyInsets();
-        } else setContentView(scroll);
+        } else contentShell.addView(scroll, new FrameLayout.LayoutParams(width(), width()));
         header();
         space(page, 24);
         if (diagnostics) renderDiagnostics();
@@ -670,8 +683,8 @@ public final class MainActivity extends Activity {
         add(page, text(tr("On a message or link, choose Share, then Link Check.",
                 "मैसेज या लिंक पर साझा करें चुनें, फिर Link Check चुनें।"), 14, MUTED, false));
         space(page, 12);
-        add(page, text(tr("Checks use a downloaded phishing list and public domain records. Only the registered domain is sent to its registry for the domain record check. Public pages are visited automatically. The website can see the request.",
-                "जाँच में फ़िशिंग सूची और सार्वजनिक डोमेन रिकॉर्ड का उपयोग होता है। डोमेन रिकॉर्ड जाँचने के लिए केवल पंजीकृत डोमेन रजिस्ट्री को भेजा जाता है। सार्वजनिक पेज अपने आप खुलते हैं। वेबसाइट अनुरोध देख सकती है।"), 13, MUTED, false));
+        add(page, text(tr("Checks use a downloaded phishing list and public domain records. Only the registered domain is sent for the domain record check. Automatic visits can send URL paths and queries to websites, expose your IP address, and trigger one-time actions.",
+                "जाँच में फ़िशिंग सूची और सार्वजनिक डोमेन रिकॉर्ड का उपयोग होता है। डोमेन रिकॉर्ड जाँचने के लिए केवल पंजीकृत डोमेन भेजा जाता है। अपने आप खुलने पर वेबसाइट को URL का पथ, क्वेरी और आपका IP पता दिख सकता है और एक बार होने वाली कार्रवाई शुरू हो सकती है।"), 13, MUTED, false));
         space(page, 10);
         addButton(page, tr("Diagnostics", "निदान लॉग"), false, this::openDiagnostics);
     }

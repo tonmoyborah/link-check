@@ -36,22 +36,32 @@ public final class Checker {
     // separate target. Avoid extracting domain-looking parts of email addresses.
     private static final Pattern CANDIDATE = Pattern.compile(
         "(?i)(?<![\\p{L}\\p{N}_@./-])(?:"
-        + "(?:https?://|intent:|javascript:|file:|content:|data:)[^\\s<>\\u0000-\\u001f\"“”‘’]+"
-        + "|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.){1,20}"
-        + "(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})(?::[0-9]{1,5})?"
-        + "(?:[/#?][^\\s<>\\u0000-\\u001f\"“”‘’]*)?"
-        + ")(?![a-z0-9_@-])");
+        + "[a-z][a-z0-9+.-]*://[^\\s<>\\u0000-\\u001f\"“”‘’]*"
+        + "|((?:[\\p{L}\\p{N}](?:[\\p{L}\\p{N}\\p{M}-]{0,61}[\\p{L}\\p{N}\\p{M}])?\\.){1,20}"
+        + "(?:[\\p{L}\\p{M}]{2,63}|xn--[a-z0-9-]{2,59})(?::[0-9]{1,5})?"
+        + "(?:[/#?][^\\s<>\\u0000-\\u001f\"“”‘’]*)?)"
+        + "|(?:javascript|data|file|content|intent|upi|mailto|tel|sms|smsto|geo|market):[^\\s<>\\u0000-\\u001f\"“”‘’]*"
+        + "|[a-z][a-z0-9+.-]*:(?!(?:https?|[a-z][a-z0-9+.-]*)://)"
+        + "(?:[\\p{L}/][^\\s<>\\u0000-\\u001f\"“”‘’]*)"
+        + ")(?![\\p{L}\\p{N}\\p{M}_@-])");
+    private static final Pattern SCHEME = Pattern.compile("(?i)^[a-z][a-z0-9+.-]*:");
     private static final Pattern LABEL = Pattern.compile("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
     private static final Pattern IPV4 = Pattern.compile("[0-9]+(?:\\.[0-9]+){3}");
     private static final int MAX_TEXT = 65536;
+    private static final int MAX_LINK = 8192;
     public static List<String> links(String sharedText) {
         if (sharedText == null || sharedText.length() > MAX_TEXT) return Collections.emptyList();
         Matcher matcher = CANDIDATE.matcher(sharedText);
         Set<String> unique = new LinkedHashSet<String>();
         while (matcher.find()) {
-            String candidate = trimPunctuation(matcher.group());
-            if (candidate.length() > 4096) continue;
-            if (!candidate.matches("(?i)^(?:https?://|intent:|javascript:|file:|content:|data:).*")) {
+            String raw = matcher.group();
+            // A standalone URL is already delimited. Its final punctuation can be
+            // meaningful query or fragment data. Trim prose punctuation only.
+            boolean standalone = sharedText.trim().equals(raw);
+            boolean wrapped = matcher.start() > 0 && "([{\"'“‘".indexOf(sharedText.charAt(matcher.start() - 1)) >= 0;
+            boolean data = raw.indexOf('?') >= 0 || raw.indexOf('#') >= 0;
+            String candidate = standalone || (data && !wrapped) ? raw : trimPunctuation(raw);
+            if (matcher.group(1) != null) {
                 candidate = "https://" + candidate;
             }
             unique.add(candidate);
@@ -84,7 +94,7 @@ public final class Checker {
     }
     private static Address parse(String link) {
         Address a = new Address();
-        if (link == null || link.length() > 4096 || link.isEmpty()
+        if (link == null || link.length() > MAX_LINK || link.isEmpty()
             || !link.equals(link.trim()) || link.matches("(?s).*[\\s\\p{Cntrl}\\\\].*")) return a;
         try {
             URI uri = new URI(link);
@@ -255,8 +265,7 @@ public final class Checker {
         Address a = parse(link);
         if (!a.valid) {
             String s = lower(link);
-            if (s.startsWith("javascript:") || s.startsWith("file:") || s.startsWith("intent:")
-                || s.startsWith("data:") || s.startsWith("content:"))
+            if (SCHEME.matcher(s).find() && !s.startsWith("https:") && !s.startsWith("http:"))
                 return result("STOP", tr(h,"Don’t open this action","यह कार्रवाई न खोलें"),
                     tr(h,"This address can trigger an app or local action instead of opening a web page.",
                         "यह पता वेब पेज की जगह ऐप या फ़ोन की कोई कार्रवाई शुरू कर सकता है।"),

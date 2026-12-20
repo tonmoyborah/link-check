@@ -120,6 +120,40 @@ public final class CheckerTest {
         check("email is not a web target", Checker.links("contact@example.org").isEmpty());
         String nested = "https://one.example/go?next=https://two.example/room";
         check("nested URL stays a single target", Checker.links(nested).size() == 1 && Checker.links(nested).contains(nested));
+        String[] sharedUrls = {
+            "https://one.example/a_(b)?q=x!#frag!",
+            "https://one.example/?q=one,",
+            "https://one.example/path#section?x=1!",
+            "https://उदाहरण.भारत/पेज?नाम=एक#भाग",
+            "upi://pay?pa=person%40bank&am=100",
+            "upi:pay?pa=person%40bank",
+            "intent://scan/#Intent;scheme=example;end",
+            "mailto:person@example.org", "my.app://open/page"
+        };
+        for (String url : sharedUrls) {
+            List<String> alone = Checker.links(url);
+            check("standalone URL preserved " + url, alone.size() == 1 && alone.contains(url));
+            List<String> inText = Checker.links("Please review " + url + " now");
+            check("URL in shared text preserved " + url, inText.size() == 1 && inText.contains(url));
+        }
+        check("balanced parentheses retained in prose",
+            Checker.links("See (https://one.example/a_(b)).").contains("https://one.example/a_(b)"));
+        check("bare IDN normalized as web address",
+            Checker.links("देखें उदाहरण.भारत/पेज").contains("https://उदाहरण.भारत/पेज"));
+        check("bare host with port remains web address",
+            Checker.links("one.example:8080/path").contains("https://one.example:8080/path"));
+        check("link label does not consume URL",
+            Checker.links("Link:https://www.ycombinator.com/ ").size() == 1 &&
+            Checker.links("Link:https://www.ycombinator.com/ ").contains("https://www.ycombinator.com/"));
+        check("time is not a link", Checker.links("Time:10:30 tomorrow").isEmpty());
+        for (String url : new String[] {"upi://pay?pa=person%40bank", "upi:pay?pa=person%40bank",
+                "mailto:person@example.org", "my.app://open/page", "intent://scan/#Intent;end"})
+            check("non-web action stopped " + url, hasLevel(quick(url), "STOP"));
+        StringBuilder longUrl = new StringBuilder("https://one.example/?q=");
+        for (int i = 0; i < 9000; i++) longUrl.append('x');
+        check("overlong target retained for explicit invalid result",
+            Checker.links(longUrl.toString()).contains(longUrl.toString()) &&
+            hasLevel(quick(longUrl.toString()), "INVALID"));
         check("direct request for banking code stops", hasLevel(deep(a, "Send your OTP to me. " + a), "STOP"));
         check("direct Hindi code request stops", hasLevel(Checker.deep(a, "अपना OTP भेजो। " + a, true), "STOP"));
         check("negative request followed by actual demand stops",

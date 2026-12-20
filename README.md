@@ -7,13 +7,15 @@ Link Check is an Android app for reviewing links before opening them. Paste a li
 - URL structure and selected signs of impersonation
 - Matches against a bundled phishing-domain index, with an online feed refresh when available
 - Public domain registration records where supported
-- Eligible public HTTPS pages for selected warning signs
+- Public HTTP and HTTPS pages for selected warning signs, inspected automatically even when a link is flagged
 
 Results explain the available evidence. A missing warning or a recognized address cannot guarantee that a page or payment is safe. Private links, unsupported responses and network failures can leave a review incomplete.
 
 ## Privacy
 
-Public page reviews make network requests to the website, which can observe the request. Domain registration checks send the registered domain to the relevant supported registry. Feed refreshes contact the public phishing feed host. Avoid sharing links containing sensitive information when a request to the destination would be inappropriate.
+Public page reviews send the URL path and query, including any sensitive tokens, to the website. A request can trigger a one-time action or consume a link. Avoid submitting links when contacting the destination would be inappropriate. Page JavaScript is not run, and private network addresses are not accessed. Domain registration checks send the registered domain to the relevant supported registry. Feed refreshes contact the public phishing feed host.
+
+Diagnostics stay private on the device. The app retains the 20 most recent diagnostic entries locally.
 
 ## Build and test
 

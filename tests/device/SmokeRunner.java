@@ -257,22 +257,44 @@ public final class SmokeRunner extends Instrumentation {
         click("Back");
     }
 
-    private void checkPrivateDiagnostics() throws Exception {
-        Intent privateShare = new Intent(Intent.ACTION_SEND);
-        privateShare.setType("text/plain");
-        privateShare.putExtra(Intent.EXTRA_TEXT, "https://example.com/?token=PRIVATE_SMOKE_SECRET");
-        launch(privateShare);
-        expect("Site address");
+    private String awaitFinalReport() throws Exception {
         long end = SystemClock.uptimeMillis() + 150000;
-        String report = "";
         while (SystemClock.uptimeMillis() < end) {
-            report = scanReport();
-            if (report.contains("FINAL ")) break;
+            String report = scanReport();
+            if (report.contains("FINAL ")) return report;
             SystemClock.sleep(250);
         }
-        check(report.contains("FINAL "), "Private scan did not finish");
+        throw new AssertionError("Scan did not finish");
+    }
+
+    private void checkSyntheticTokenDiagnostics() throws Exception {
+        clearScanLog();
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType("text/plain");
+        share.putExtra(Intent.EXTRA_TEXT, "https://www.ycombinator.com/?token=PRIVATE_SMOKE_SECRET");
+        launch(share);
+        expect("Site address");
+        expectPublicReview("www.ycombinator.com");
+        String report = awaitFinalReport();
         checkPrivateReport(report);
-        check(report.contains("PAGE SKIPPED_PRIVACY"), "Private page was not skipped for privacy");
+        check(report.contains("PAGE STARTED") && report.contains("PAGE OK")
+                && report.contains("FINAL REVIEWED"), "Synthetic token page was not reviewed");
+        runOnMainSync(() -> activity.finish());
+    }
+
+    private void checkWarningDiagnostics() throws Exception {
+        clearScanLog();
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType("text/plain");
+        share.putExtra(Intent.EXTRA_TEXT, "https://example.com/app.apk");
+        launch(share);
+        expect("Don’t install this file");
+        String report = awaitFinalReport();
+        checkPrivateReport(report);
+        check(report.contains("PAGE STARTED") && (report.contains("PAGE HTTP_404") || report.contains("PAGE OK")),
+                "Warning page did not receive a public HTTP response");
+        check(report.contains("FINAL STOP"), "Page retrieval lost the initial stop warning");
+        expect("Don’t install this file");
         runOnMainSync(() -> activity.finish());
     }
 
@@ -359,7 +381,8 @@ public final class SmokeRunner extends Instrumentation {
             liveShare("https://www.ycombinator.com/companies/stripe", "www.ycombinator.com",
                     "LINKCHECK_LIVE_YC_STRIPE_OK");
 
-            checkPrivateDiagnostics();
+            checkSyntheticTokenDiagnostics();
+            checkWarningDiagnostics();
             checkLogBounds();
 
             Intent empty = new Intent(Intent.ACTION_SEND);
