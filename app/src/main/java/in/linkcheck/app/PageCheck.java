@@ -211,8 +211,77 @@ public final class PageCheck {
             return n;
         }
     }
-    private static String[] fetch(String link, java.util.List<String> hops) throws Exception {
+    /** Retains the first strong warning even if a later request fails. */
+    static final class RouteEvidence {
+        final boolean hi;
+        Checker.Result warning;
+        RouteEvidence(boolean hi) { this.hi = hi; }
+        private void add(String title, String titleHi, String reason, String reasonHi) {
+            if (warning == null) warning = result("SUSPICIOUS", hi, title, titleHi, reason, reasonHi);
+        }
+        void target(URI previous, URI target) {
+            if (previous != null && "https".equalsIgnoreCase(previous.getScheme())
+                    && "http".equalsIgnoreCase(target.getScheme()))
+                add("Connection downgraded", "कनेक्शन की सुरक्षा घटी",
+                    "A redirect changed HTTPS to unencrypted HTTP.",
+                    "रीडायरेक्ट ने HTTPS को बिना एन्क्रिप्शन वाले HTTP में बदल दिया।");
+            if (installerPath(target.getPath())) installer();
+            if (previous != null && warning == null) {
+                Checker.Result q = Checker.quick(target.toString(), hi);
+                if ("SUSPICIOUS".equals(q.level) || "STOP".equals(q.level))
+                    add("Suspicious redirect destination", "संदिग्ध रीडायरेक्ट गंतव्य",
+                        "A redirect points to a concerning address. " + q.reason,
+                        "रीडायरेक्ट एक चिंताजनक पते पर जाता है। " + q.reason);
+                if (warning == null) {
+                    Checker.Result fallback = Fallback.check(target.toString(), "", hi);
+                    if (fallback != null)
+                        add("Suspicious redirect destination", "संदिग्ध रीडायरेक्ट गंतव्य",
+                            "A redirect contains a concerning address. " + fallback.reason,
+                            "रीडायरेक्ट में चिंताजनक पता है। " + fallback.reason);
+                }
+            }
+        }
+        void installer() {
+            add("Android installer download", "Android ऐप इंस्टॉलर डाउनलोड",
+                "The destination indicates an Android installer. Its contents were not downloaded or checked.",
+                "गंतव्य Android इंस्टॉलर का संकेत देता है। उसकी सामग्री डाउनलोड या जाँची नहीं गई।");
+        }
+        void certificate(Throwable failure) {
+            if (certificateFailure(failure))
+                add("TLS certificate could not be verified", "TLS प्रमाणपत्र सत्यापित नहीं हुआ",
+                    "The server's certificate identity or trust could not be verified.",
+                    "सर्वर के प्रमाणपत्र की पहचान या विश्वसनीयता सत्यापित नहीं हो सकी।");
+        }
+    }
+    static boolean certificateFailure(Throwable failure) {
+        for (int i = 0; failure != null && i < 12; i++, failure = failure.getCause())
+            if (failure instanceof SSLPeerUnverifiedException ||
+                failure instanceof java.security.cert.CertificateException ||
+                failure instanceof java.security.cert.CertPathValidatorException)
+                return true;
+        return false;
+    }
+    static boolean installerPath(String path) {
+        return path != null && path.toLowerCase(Locale.ROOT).matches("(?s).*\\.(apk|xapk|apks)(?:/.*)?$");
+    }
+    static boolean installerDisposition(String disposition) {
+        if (disposition == null || disposition.isEmpty()) return false;
+        Matcher m = Pattern.compile("(?i)(?:^|;)\\s*filename(\\*)?\\s*=\\s*(?:\"([^\"]*)\"|([^;\\s]*))").matcher(disposition);
+        while (m.find()) {
+            String name = m.group(2) != null ? m.group(2) : m.group(3);
+            if (m.group(1) != null) {
+                int separator = name.indexOf("''");
+                if (separator >= 0) name = name.substring(separator + 2);
+                try { name = java.net.URLDecoder.decode(name.replace("+", "%2B"), "UTF-8"); }
+                catch (Exception ignored) { continue; }
+            }
+            if (installerPath(name)) return true;
+        }
+        return false;
+    }
+    private static String[] fetch(String link, java.util.List<String> hops, RouteEvidence evidence) throws Exception {
         URI uri = permitted(link);
+        evidence.target(null, uri);
         String fragment = new URI(link).getRawFragment();
         long deadline = System.nanoTime() + 12000000000L;
         for (int redirect = 0; redirect < 4; redirect++) {
@@ -249,12 +318,12 @@ public final class PageCheck {
                     if (path == null || path.isEmpty()) path = "/";
                     if (uri.getRawQuery() != null) path += "?" + uri.getRawQuery();
                     connection.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: " + uri.getRawAuthority() +
-                        "\r\nAccept: text/html,application/xhtml+xml;q=0.9\r\nAccept-Encoding: gzip\r\nUser-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 LinkCheck/0.6.0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                        "\r\nAccept: text/html,application/xhtml+xml;q=0.9\r\nAccept-Encoding: gzip\r\nUser-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 LinkCheck/0.7.0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                     // Bound slow headers and response bytes, including chunk framing.
                     InputStream in = new BoundedInput(connection.getInputStream(), deadline,
                         MAX_WIRE_BYTES + RESPONSE_OVERHEAD_BYTES);
                     String status = line(in);
-                    String location = "", type = "", encoding = "", transfer = "";
+                    String location = "", type = "", encoding = "", transfer = "", disposition = "";
                     long length = -1;
                     int headers = 0;
                     while (true) {
@@ -266,6 +335,7 @@ public final class PageCheck {
                         String lower = h.toLowerCase(Locale.ROOT);
                         if (lower.startsWith("location:")) location = h.substring(9).trim();
                         if (lower.startsWith("content-type:")) type = lower;
+                        if (lower.startsWith("content-disposition:")) disposition = h.substring(20).trim();
                         if (lower.startsWith("transfer-encoding:")) transfer = lower.substring(18).trim();
                         if (lower.startsWith("content-encoding:")) encoding = lower.substring(17).trim();
                         if (lower.startsWith("content-length:")) {
@@ -282,6 +352,7 @@ public final class PageCheck {
                             ? new URI(uri.getScheme() + "://" + uri.getRawAuthority() + uri.getRawPath() + location)
                             : uri.resolve(location);
                         hops.set(hops.size() - 1, "HTTP_" + status.substring(9, 12));
+                        evidence.target(uri, next);
                         if (next.getRawFragment() != null) fragment = next.getRawFragment();
                         uri = permitted(next.toString());
                         continue;
@@ -290,6 +361,10 @@ public final class PageCheck {
                     if (!code.matches()) throw new IOException("Invalid HTTP status");
                     int responseCode = Integer.parseInt(code.group(1));
                     if (responseCode != 200) throw new HttpFailure(responseCode);
+                    if (installerPath(uri.getPath()) || installerDisposition(disposition) || type.matches("content-type:\\s*application/(?:vnd\\.android\\.package-archive|x-android-package)(?:\\s*;.*)?")) {
+                        evidence.installer();
+                        throw new IOException("Unsupported content type");
+                    }
                     if (!(type.matches("content-type:\\s*text/html(?:\\s*;.*)?") ||
                           type.matches("content-type:\\s*application/xhtml\\+xml(?:\\s*;.*)?")))
                         throw new IOException("Unsupported content type");
@@ -352,10 +427,15 @@ public final class PageCheck {
         public final String code;
         /** Technical codes for each attempted request, in order. */
         public final String[] hops;
+        public final Checker.Result routeWarning;
         Outcome(String[] data, String code, String detail) {
-            this(data, code, detail, new String[0]);
+            this(data, code, detail, new String[0], null);
         }
         Outcome(String[] data, String code, String detail, String[] hops) {
+            this(data, code, detail, hops, null);
+        }
+        Outcome(String[] data, String code, String detail, String[] hops, Checker.Result routeWarning) {
+            this.routeWarning = routeWarning;
             this.data = data;
             this.code = code;
             this.detail = detail;
@@ -382,18 +462,20 @@ public final class PageCheck {
     /** Inspect a public page and provide a localized explanation when it cannot be read. */
     public static Outcome inspect(String link, boolean hindi) {
         java.util.List<String> hops = new java.util.ArrayList<>();
-        Outcome outcome = inspectInternal(link, hindi, hops);
+        RouteEvidence evidence = new RouteEvidence(hindi);
+        Outcome outcome = inspectInternal(link, hindi, hops, evidence);
         if (!outcome.code.equals("OK") && !hops.isEmpty() && hops.get(hops.size() - 1).equals("FETCH_FAILURE"))
             hops.set(hops.size() - 1, outcome.code);
-        return new Outcome(outcome.data, outcome.code, outcome.detail, hops.toArray(new String[0]));
+        return new Outcome(outcome.data, outcome.code, outcome.detail, hops.toArray(new String[0]), evidence.warning);
     }
-    private static Outcome inspectInternal(String link, boolean hindi, java.util.List<String> hops) {
+    private static Outcome inspectInternal(String link, boolean hindi, java.util.List<String> hops, RouteEvidence evidence) {
         try {
             permitted(link);
-            return new Outcome(fetch(link, hops), "OK", localized(hindi, "Public HTML retrieved.", "सार्वजनिक HTML प्राप्त हुआ।"));
+            return new Outcome(fetch(link, hops, evidence), "OK", localized(hindi, "Public HTML retrieved.", "सार्वजनिक HTML प्राप्त हुआ।"));
         } catch (PolicyFailure e) {
             return policyOutcome(e, hindi);
         } catch (Exception e) {
+            evidence.certificate(e);
             String message = e.getMessage() == null ? "" : e.getMessage();
             String detail;
             String code;
@@ -474,6 +556,7 @@ public final class PageCheck {
     public static Checker.Result check(String link, boolean hindi) {
         try {
             Outcome outcome = inspect(link, hindi);
+            if (outcome.routeWarning != null) return outcome.routeWarning;
             String[] content = outcome.data;
             if (content == null) return result("UNKNOWN", hindi, "Page check unavailable", "पेज की जाँच उपलब्ध नहीं",
                 outcome.detail, outcome.detail);

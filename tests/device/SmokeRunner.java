@@ -131,7 +131,7 @@ public final class SmokeRunner extends Instrumentation {
         long end = SystemClock.uptimeMillis() + 150000;
         long finalDeadline = Long.MAX_VALUE;
         while (SystemClock.uptimeMillis() < end) {
-            boolean reviewedTitle = has("No warning signs found");
+            boolean reviewedTitle = has("Nothing suspicious found");
             boolean reviewedHost = hasReviewHost(host);
             if (reviewedTitle && reviewedHost && !has("Checking the shared information…")
                     && !has("Reviewing the public page…")) {
@@ -149,7 +149,7 @@ public final class SmokeRunner extends Instrumentation {
         // Report only fixed labels and booleans. Never dump arbitrary page
         // content, shared text, URLs, or account information.
         String[] labels = {
-            "Site address", host, "No warning signs found", "Public content reviewed",
+            "Site address", host, "Nothing suspicious found", "Public content reviewed",
             "Public page redirected", "Page review incomplete",
             "Page reviewed at " + host, "Page reviewed at ycombinator.com",
             "Public page unavailable, ineligible, or timed out.",
@@ -236,7 +236,8 @@ public final class SmokeRunner extends Instrumentation {
     }
 
     private void expectReviewedWarning() {
-        String[] titles = {
+        expect("Something suspicious found");
+        String[] reasons = {
             "Credentials sent to another site", "A link shows a different address",
             "Possible business impersonation", "Request to share a banking code",
             "Payment requested to receive money", "App download with sensitive request",
@@ -244,12 +245,12 @@ public final class SmokeRunner extends Instrumentation {
         };
         long end = SystemClock.uptimeMillis() + 10000;
         while (SystemClock.uptimeMillis() < end) {
-            for (String title : titles) {
-                if (has(title)) { checks++; return; }
+            for (String reason : reasons) {
+                if (hasPart(reason)) { checks++; return; }
             }
             SystemClock.sleep(100);
         }
-        throw new AssertionError("Reviewed warning was not displayed");
+        throw new AssertionError("Reviewed warning detail was not displayed");
     }
 
     // Exercise the actual Android share payload and public retrieval. Only
@@ -273,6 +274,8 @@ public final class SmokeRunner extends Instrumentation {
             boolean reviewedWarning = browserCompleted &&
                     ((report.contains(" ms ANALYZER SUSPICIOUS") && report.contains(" ms FINAL SUSPICIOUS"))
                     || (report.contains(" ms ANALYZER STOP") && report.contains(" ms FINAL STOP")));
+            boolean finalWarning = report.contains(" ms FINAL STOP")
+                    || report.contains(" ms FINAL SUSPICIOUS");
             boolean exactReviewed = reviewedClear || reviewedWarning;
             if (!exactReviewed) {
                 check(!report.contains(" ms FINAL REVIEWED"), "Unreviewed exact page received a reviewed verdict");
@@ -283,12 +286,15 @@ public final class SmokeRunner extends Instrumentation {
                     check(report.contains(" ms HOME_BROWSER STARTED"),
                             "Retrieved homepage did not enter browser review");
                 }
-                check(!has("No warning signs found"), "Unverified exact page showed a reassuring verdict");
+                expect(finalWarning ? "Something suspicious found" : "Nothing suspicious found");
+                check(!has(finalWarning ? "Nothing suspicious found" : "Something suspicious found"),
+                        "Conflicting verdicts were displayed");
             } else {
                 expectPart("Page reviewed at ");
+                expect(finalWarning ? "Something suspicious found" : "Nothing suspicious found");
                 if (reviewedWarning) {
                     expectReviewedWarning();
-                    check(!has("No warning signs found"), "Reviewed warning showed a reassuring verdict");
+                    check(!has("Nothing suspicious found"), "Reviewed warning showed a reassuring verdict");
                 }
             }
             if (missingPage) {
@@ -296,6 +302,11 @@ public final class SmokeRunner extends Instrumentation {
                 check(report.contains(" ms HOMEPAGE OK") && report.contains(" ms HOME_BROWSER COMPLETED"),
                         "Missing page homepage review did not complete");
                 expectPart("Homepage review");
+            }
+            if ("suspicious-missing-page-share".equals(name)) {
+                check(report.contains(" ms FINAL STOP") || report.contains(" ms FINAL SUSPICIOUS"),
+                        "Suspicious URL signal was lost after the 404");
+                expect("Something suspicious found");
             }
             if ("malformed-share".equals(name)) {
                 check(!exactReviewed && !report.contains(" ms FINAL REVIEWED"),
@@ -329,6 +340,12 @@ public final class SmokeRunner extends Instrumentation {
         missing.putExtra(Intent.EXTRA_TEXT,
                 "https://www.ycombinator.com/intentionally-missing-link-check-404");
         scopedShare(missing, "www.ycombinator.com", "missing-page-share", true);
+
+        Intent suspiciousMissing = new Intent(Intent.ACTION_SEND);
+        suspiciousMissing.setType("text/plain");
+        suspiciousMissing.putExtra(Intent.EXTRA_TEXT,
+                "https://www.ycombinator.com/intentionally-missing-link-check-404?next=https%3A%2F%2Fexample.com%2Fupdate.apk");
+        scopedShare(suspiciousMissing, "www.ycombinator.com", "suspicious-missing-page-share", true);
 
         Intent malformed = new Intent(Intent.ACTION_SEND);
         malformed.setType("text/plain");
@@ -497,13 +514,14 @@ public final class SmokeRunner extends Instrumentation {
         share.putExtra(Intent.EXTRA_TEXT, "https://example.com/app.apk");
         try {
             launch(share);
-            expect("Don’t install this file");
+            expect("Something suspicious found");
+            expectPart("Don’t install this file");
             String report = awaitFinalReport();
             checkPrivateReport(report);
             check(report.contains("PAGE STARTED") && (report.contains("PAGE HTTP_404") || report.contains("PAGE OK")),
                     "Warning page did not receive a public HTTP response");
             check(report.contains("FINAL STOP"), "Page retrieval lost the initial stop warning");
-            expect("Don’t install this file");
+            expect("Something suspicious found");
         } finally {
             sendSanitizedReport();
             if (activity != null) runOnMainSync(() -> activity.finish());
@@ -578,7 +596,7 @@ public final class SmokeRunner extends Instrumentation {
             single.setType("text/plain");
             single.putExtra(Intent.EXTRA_TEXT, "https://example.com/app.apk");
             launch(single);
-            expect("Don’t install this file");
+            expect("Something suspicious found");
             expect("Site address");
             browserFixture();
             runOnMainSync(() -> activity.finish());

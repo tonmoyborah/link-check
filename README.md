@@ -2,9 +2,20 @@
 
 Link Check is an Android app for reviewing links before opening them. Paste a link or share text to the app to inspect its address and available evidence. The interface supports English and Hindi.
 
+## Reading the result
+
+Every completed scan answers one question. Did the checks find suspicious evidence?
+
+- **Something suspicious found** shows the warning and the action to take. A later failure or an ordinary homepage cannot clear an earlier warning.
+- **Nothing suspicious found** means the checks that ran found no warning signs. Check the coverage shown alongside it. A link-only check cannot establish what is behind a login, who controls an account, or whether a payment request is genuine.
+
+A missing page, timeout or sign-in wall alone does not count as a scam signal. If a message contains no readable address, the app asks for a link.
+
 ## What it checks
 
-- URL structure and selected signs of impersonation
+- URL structure, embedded destinations, the shared message and selected signs of impersonation
+- HTTP redirects, connection downgrades, certificate validation errors and Android installer indicators
+- HTML refresh instructions and simple literal JavaScript navigation targets in the downloaded page, without executing site code
 - Matches against a bundled phishing-domain index, with an online feed refresh when available
 - Public domain registration records where supported
 - Public HTTP and HTTPS pages for selected warning signs, inspected automatically even when a link is flagged

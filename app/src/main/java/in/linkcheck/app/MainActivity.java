@@ -69,6 +69,8 @@ public final class MainActivity extends Activity {
     private int selected = -1;
     private Checker.Result result;
     private Checker.Result addressResult;
+    private final List<Checker.Result> warnings = new ArrayList<>();
+    private boolean addressChecked, publicReviewed, exactIncomplete;
     private boolean checking;
     private boolean reviewing;
     private int scanStage;
@@ -307,6 +309,26 @@ public final class MainActivity extends Activity {
         return 0;
     }
 
+    private static boolean isWarning(Checker.Result finding) {
+        return finding != null && ("STOP".equals(finding.level) || "SUSPICIOUS".equals(finding.level));
+    }
+
+    private void rememberWarning(Checker.Result finding) {
+        if (!isWarning(finding)) return;
+        for (Checker.Result previous : warnings) {
+            if (previous.title.equals(finding.title) && previous.reason.equals(finding.reason)) return;
+        }
+        int index = 0;
+        while (index < warnings.size() && severity(warnings.get(index).level) >= severity(finding.level)) index++;
+        warnings.add(index, finding);
+    }
+
+    private void mergeFinding(Checker.Result finding) {
+        if (finding == null) return;
+        rememberWarning(finding);
+        if (result == null || severity(finding.level) > severity(result.level)) result = finding;
+    }
+
     private void startCheck(int index) {
         if (index < 0 || index >= targets.size()) return;
         cancelWork();
@@ -315,6 +337,7 @@ public final class MainActivity extends Activity {
         inputScreen = false;
         final String link = targets.get(index);
         final String context = targets.size() > 1 ? link : shared;
+        final String fallbackLink = hostRecovery ? shared : link;
         final boolean hostOnly = hostRecovery || Checker.partialLink(link) || malformedHostLink(link);
         final String address = malformedHostLink(link) ? HomeReview.origin(link) : link;
         scopeOnly = hostOnly;
@@ -326,6 +349,11 @@ public final class MainActivity extends Activity {
         log.event("INPUT", "RECOGNIZED");
         try { result = Checker.quick(address, language); }
         catch (RuntimeException ignored) { result = null; }
+        warnings.clear();
+        rememberWarning(result);
+        addressChecked = result != null && !"INVALID".equals(result.level);
+        publicReviewed = false;
+        exactIncomplete = true;
         log.event("QUICK", resultCode(result));
         addressResult = result;
         checking = true;
@@ -343,25 +371,35 @@ public final class MainActivity extends Activity {
         render();
         pending = worker.submit(() -> {
             Checker.Result deep = null;
+            Checker.Result fallback = null;
             String rep = "UNAVAILABLE", platformName = "";
             String site = displaySite(address);
             try { deep = Checker.deep(address, context, language); } catch (RuntimeException ignored) { }
             log.event("DEEP", resultCode(deep));
+            try {
+                fallback = Fallback.check(fallbackLink, context, language);
+                log.event("FALLBACK", fallback == null ? "CLEAR" : resultCode(fallback));
+            } catch (RuntimeException ignored) { log.event("FALLBACK", "ERROR"); }
             try (java.io.InputStream bundled = getAssets().open("phishing-sha256.bin")) {
                 rep = Reputation.check(new java.io.File(getFilesDir(), "phishing-index.bin"), bundled, site);
             } catch (Exception ignored) { }
             log.event("REPUTATION", reputationCode(rep));
             final Checker.Result localResult = deep;
+            final Checker.Result fallbackResult = fallback;
             final String localReputation = rep;
             runOnUiThread(() -> {
                 if (ticket != generation || isFinishing() || isDestroyed()) return;
-                if (localResult != null && (result == null ||
-                        severity(localResult.level) >= severity(result.level))) result = localResult;
+                mergeFinding(localResult);
+                // A direct installer already has a specific warning from the address check.
+                boolean directInstaller = link.matches("(?i).*\\.(?:apk|xapk|apks)(?:[?#].*)?");
+                boolean duplicateInstaller = directInstaller && isWarning(addressResult) && fallbackResult != null
+                    && (fallbackResult.title.equals("Don’t open this link") || fallbackResult.title.equals("यह लिंक न खोलें"));
+                if (!duplicateInstaller) mergeFinding(fallbackResult);
                 if ("HIT".equals(localReputation) || "STALE_HIT".equals(localReputation)) {
-                    result = new Checker.Result("STOP",
+                    mergeFinding(new Checker.Result("STOP",
                         language ? "इस साइट की फ़िशिंग रिपोर्ट मिली" : "This site has a phishing report",
                         language ? "साइट फ़िशिंग सूची में है।" : "The site name appears in a phishing feed.",
-                        language ? "इस लिंक को न खोलें।" : "Avoid this link.", "", "");
+                        language ? "इस लिंक को न खोलें।" : "Avoid this link.", "", ""));
                 }
                 reputation = localReputation;
                 render();
@@ -390,6 +428,7 @@ public final class MainActivity extends Activity {
             try { platformName = Checker.platform(site); } catch (RuntimeException ignored) { }
             final String finalPlatform = platformName;
             String[] obtained = null;
+            Checker.Result routeWarning = null;
             String inspectionDetail = "";
             runOnUiThread(() -> {
                 if (ticket == generation && !isDestroyed()) {
@@ -411,10 +450,13 @@ public final class MainActivity extends Activity {
                     }
                     log.event("PAGE", outcome.code);
                     obtained = outcome.data;
+                    routeWarning = outcome.routeWarning;
+                    log.event("ROUTE", resultCode(routeWarning));
                     inspectionDetail = outcome.detail == null ? "" : outcome.detail;
                 } else log.event("PAGE", "UNAVAILABLE");
             } catch (RuntimeException ignored) { log.event("PAGE", "ERROR"); }
             final String[] pageData = obtained;
+            final Checker.Result finalRouteWarning = routeWarning;
             final String inspectionFailure = inspectionDetail;
             Checker.Result redirected = null;
             if (pageData != null && pageData.length >= 2 && !pageData[0].equals(link)) {
@@ -442,18 +484,17 @@ public final class MainActivity extends Activity {
                         !Checker.displayHost(pageData[0]).equalsIgnoreCase(Checker.displayHost(link));
                 platform = !destinationChanged && addressResult != null && "MATCH".equals(addressResult.level)
                         && finalPlatform != null ? finalPlatform : "";
-                if (localResult != null && (result == null ||
-                        severity(localResult.level) >= severity(result.level))) result = localResult;
+                mergeFinding(finalRouteWarning);
                 if ("HIT".equals(finalRep) || "STALE_HIT".equals(finalRep)) {
                     boolean old = "STALE_HIT".equals(finalRep);
-                    result = new Checker.Result("STOP",
+                    mergeFinding(new Checker.Result("STOP",
                         old ? tr("Older phishing report", "पुरानी फ़िशिंग रिपोर्ट") : tr("Phishing report found", "फ़िशिंग रिपोर्ट मिली"),
                         old ? tr("An older list reported this site.", "पुरानी सूची में यह साइट दर्ज है।") : tr("This site appears in a phishing report.", "इस साइट की फ़िशिंग रिपोर्ट मिली है।"),
-                        tr("Avoid this link.", "इस लिंक से बचें।"), "", "");
+                        tr("Avoid this link.", "इस लिंक से बचें।"), "", ""));
                 }
                 if (finalRedirect != null) {
                     pageEvidence = tr("Destination · ", "अंतिम पता · ") + Checker.displayHost(pageData[0]);
-                    if (result == null || severity(finalRedirect.level) > severity(result.level)) result = finalRedirect;
+                    mergeFinding(finalRedirect);
                 }
                 if (pageData == null || pageData.length < 2) {
                     finishReview(ticket, log, null, !inspectionFailure.isEmpty() ? inspectionFailure : tr("Public page inspection could not finish.", "सार्वजनिक पेज की जाँच पूरी नहीं हो सकी।"));
@@ -531,46 +572,33 @@ public final class MainActivity extends Activity {
 
     private void finishReview(int ticket, ScanLog log, Checker.Result finding, String detail, boolean routeUnreviewed) {
         if (ticket != generation || isFinishing() || isDestroyed()) return;
-        boolean exactIncomplete = routeUnreviewed || finding == null || "INCOMPLETE".equals(finding.level);
+        exactIncomplete = routeUnreviewed || finding == null || "INCOMPLETE".equals(finding.level);
+        publicReviewed = finding != null && "REVIEWED".equals(finding.level) && !routeUnreviewed;
         String origin = exactIncomplete ? HomeReview.origin(targets.get(selected)) : "";
         boolean homePossible = !homeAttempted && origin != null && !origin.isEmpty()
                 && (scopeOnly || !sameRoot(targets.get(selected), origin));
-        if (scopeOnly && result != null && "INVALID".equals(result.level)) result = null;
-        if (routeUnreviewed && finding != null && "REVIEWED".equals(finding.level)) finding = null;
         if (finding != null && "INCOMPLETE".equals(finding.level)) {
             detail = finding.reason;
             finding = null;
         }
+        if (routeUnreviewed && finding != null && "REVIEWED".equals(finding.level)) finding = null;
         checking = false;
         reviewing = false;
         reviewed = true;
-        pageEvidence = pageEvidence.isEmpty() ? detail : pageEvidence + "\n" + detail;
+        if (detail != null && !detail.isEmpty()) {
+            pageEvidence = pageEvidence.isEmpty() ? detail : pageEvidence + "\n" + detail;
+        }
         if (finding != null) {
-            boolean warning = result != null && ("STOP".equals(result.level) || "SUSPICIOUS".equals(result.level) || "INVALID".equals(result.level));
-            if (warning) {
-                if (severity(finding.level) > severity(result.level)) {
-                    pageEvidence += "\n" + result.reason;
-                    result = finding;
-                } else if (!finding.reason.equals(result.reason)) pageEvidence += "\n" + finding.reason;
-            } else {
-                result = "REVIEWED".equals(finding.level) ? new Checker.Result("REVIEWED",
-                        tr("No warning signs found", "कोई चेतावनी संकेत नहीं मिला"),
-                        tr("No warning signs were found in the inspected public content. Other content and individual posts may differ.",
-                           "जाँची गई सार्वजनिक सामग्री में कोई चेतावनी संकेत नहीं मिला। दूसरी सामग्री और अलग-अलग पोस्ट भिन्न हो सकती हैं।"),
-                        finding.advice, finding.officialUrl, finding.officialLabel) : finding;
+            if (isWarning(finding)) mergeFinding(finding);
+            if (!isWarning(finding) && !"REVIEWED".equals(finding.level) && !finding.reason.isEmpty()) {
+                pageEvidence += "\n" + finding.reason;
             }
-        } else if (result == null || (!"STOP".equals(result.level) && !"SUSPICIOUS".equals(result.level) && !"INVALID".equals(result.level))) {
-            String recognized = platform;
-            result = new Checker.Result("INCOMPLETE", recognized.isEmpty() ? tr("Page verification incomplete", "पेज की जाँच अधूरी है") : tr(recognized + " address recognised", recognized + " का पता पहचाना गया"),
-                homePossible ? tr("We could not check this exact page.", "हम इस पूरे पेज की जाँच नहीं कर पाए।") : detail, tr("Confirm through the service's official app before paying or sharing codes.",
-                    "भुगतान या कोड साझा करने से पहले आधिकारिक ऐप में पुष्टि करें।"), "", "");
         }
         if (homePossible) {
             startHomepageReview(ticket, log, origin);
             return;
         }
-        if (result != null && detail != null && detail.equals(result.reason) && detail.equals(pageEvidence)) pageEvidence = "";
-        log.event("FINAL", resultCode(result));
+        logVerdict(log);
         animateResult = !diagnostics;
         render();
     }
@@ -596,10 +624,13 @@ public final class MainActivity extends Activity {
             if (outcome != null) {
                 if (outcome.hops != null) for (String hop : outcome.hops) log.event("PAGE_HOP", hop);
                 log.event("HOMEPAGE", outcome.code);
+                log.event("ROUTE", resultCode(outcome.routeWarning));
             } else log.event("HOMEPAGE", "UNAVAILABLE");
             final PageCheck.Outcome home = outcome;
             runOnUiThread(() -> {
                 if (ticket != generation || isFinishing() || isDestroyed()) return;
+                if (home != null) mergeFinding(home.routeWarning);
+                if (home != null && isWarning(home.routeWarning) && !diagnostics) render();
                 if (home == null || home.data == null || home.data.length < 2) {
                     String detail = home != null && home.detail != null && !home.detail.isEmpty()
                             ? home.detail : tr("Homepage retrieval unavailable.", "होमपेज प्राप्त नहीं हो सका।");
@@ -639,17 +670,15 @@ public final class MainActivity extends Activity {
         reviewed = true;
         String detail = finding == null ? failure : finding.reason;
         homeEvidence = tr("Homepage review", "होमपेज की जाँच") + " · " + host + "\n" + detail;
-        if (finding != null && ("STOP".equals(finding.level) || "SUSPICIOUS".equals(finding.level))) {
-            if (result == null || severity(finding.level) > severity(result.level)) {
-                if (result != null && ("STOP".equals(result.level) || "SUSPICIOUS".equals(result.level) || "INVALID".equals(result.level))) {
-                    pageEvidence += "\n" + result.reason;
-                }
-                result = finding;
-            }
-        }
-        log.event("FINAL", resultCode(result));
+        if (isWarning(finding)) mergeFinding(finding);
+        logVerdict(log);
         animateResult = !diagnostics;
         render();
+    }
+
+    private void logVerdict(ScanLog log) {
+        log.event("VERDICT", isWarning(result) ? "WARNING" : addressChecked || publicReviewed ? "CLEAR" : "UNAVAILABLE");
+        log.event("FINAL", isWarning(result) ? resultCode(result) : publicReviewed ? "REVIEWED" : "INCOMPLETE");
     }
 
     private void scheduleFeedRefresh() {
@@ -974,43 +1003,79 @@ public final class MainActivity extends Activity {
     private void renderResult() {
         if (selected < 0 || selected >= targets.size()) { home(""); return; }
         String level = result == null ? "UNKNOWN" : result.level;
-        boolean warning = "STOP".equals(level) || "SUSPICIOUS".equals(level) || "INVALID".equals(level);
+        boolean warning = isWarning(result);
         if (checking && !warning) {
             renderScanning();
             return;
         }
-        int tone = "MATCH".equals(level) && checking ? MUTED : "STOP".equals(level) ? RED : "SUSPICIOUS".equals(level) ? AMBER : "MATCH".equals(level) ? MATCH : MUTED;
-        int light = "MATCH".equals(level) && checking ? WHITE : "STOP".equals(level) ? RED_BG : "SUSPICIOUS".equals(level) ? AMBER_BG : "MATCH".equals(level) || "REVIEWED".equals(level) ? PALE : WHITE;
-        String icon = "MATCH".equals(level) && checking ? "INFO" : "STOP".equals(level) ? "STOP" : "SUSPICIOUS".equals(level) ? "WARN" : "MATCH".equals(level) || "REVIEWED".equals(level) ? "CHECK" : "INFO";
+        if (!checking && !warning && !addressChecked && !publicReviewed) {
+            add(page, text(tr("Share the full website address", "वेबसाइट का पूरा पता साझा करें"), 25, INK, true));
+            space(page, 8);
+            add(page, text(tr("The link could not be checked. Copy the full address and try again.",
+                    "लिंक की जाँच नहीं हो सकी। पूरा पता कॉपी करके फिर कोशिश करें।"), 17, MUTED, false));
+            space(page, 16);
+            addButton(page, tr("Edit link", "लिंक बदलें"), true, () -> home(shared));
+            space(page, 8);
+            addButton(page, tr("Diagnostics", "निदान लॉग"), false, this::openDiagnostics);
+            return;
+        }
+        int tone = warning ? ("STOP".equals(level) ? RED : AMBER) : MUTED;
+        int light = warning ? ("STOP".equals(level) ? RED_BG : AMBER_BG) : WHITE;
+        String icon = warning ? ("STOP".equals(level) ? "STOP" : "WARN") : "INFO";
         LinearLayout card = column();
-        card.setBackground(shape(light, 24, "UNKNOWN".equals(level) || "INVALID".equals(level) ? LINE : 0));
+        card.setBackground(shape(light, 24, warning ? 0 : LINE));
         pad(card, 22, 22, 22, 22);
         card.addView(new Symbol(this, icon, ON_ACCENT, tone), new LinearLayout.LayoutParams(dp(52), dp(52)));
         space(card, 14);
-        add(card, text(result == null ? tr("Couldn’t verify", "पुष्टि नहीं हो पाई") : result.title, 27, INK, true));
-        space(card, 8);
-        add(card, text(result == null ? tr("The check could not finish.", "जाँच पूरी नहीं हो पाई।") : result.reason, 17, INK, false));
-        add(page, card);
-        if (homeAttempted) {
-            space(page, 12);
-            LinearLayout scope = column();
-            scope.setBackground(shape(WHITE, 18, LINE));
-            pad(scope, 16, 14, 16, 14);
-            add(scope, text(tr("Exact page unverified", "पूरे पेज की पुष्टि नहीं हुई"), 19, AMBER, true));
-            if (scopeOnly) {
-                space(scope, 4);
-                add(scope, text(tr("Only the site address could be read", "केवल साइट का पता पढ़ा जा सका"), 16, INK, true));
+        String headline = warning
+            ? tr("Something suspicious found", "कुछ संदिग्ध मिला")
+            : tr("Nothing suspicious found", "कुछ संदिग्ध नहीं मिला");
+        add(card, text(headline, 27, INK, true));
+        if (warning) {
+            // Keep each warning and its actionable advice visible, including during review.
+            for (Checker.Result item : warnings) {
+                space(card, 10);
+                add(card, text(item.title, 20, INK, true));
+                space(card, 4);
+                add(card, text(item.reason, 17, INK, false));
+                space(card, 4);
+                add(card, text(item.advice, 17, INK, true));
             }
-            if (!pageEvidence.isEmpty()) {
-                space(scope, 5);
-                add(scope, text(pageEvidence, 15, MUTED, false));
-            }
-            if (!homeEvidence.isEmpty()) {
-                space(scope, 8);
-                add(scope, text(homeEvidence, 16, INK, true));
-            }
-            add(page, scope);
+        } else if (!exactIncomplete) {
+            space(card, 8);
+            add(card, text(tr("We checked the address and visible page. Confirm who you’re paying before sending money.",
+                    "हमने पता और दिखाई देने वाला पेज जाँचा। पैसे भेजने से पहले पाने वाले की पहचान जाँचें।"), 17, INK, false));
         }
+        if (exactIncomplete || checking) {
+            space(card, 10);
+            add(card, text(addressChecked
+                ? tr("Checked the address and available evidence only. The exact page is unverified.",
+                    "केवल पते और उपलब्ध जानकारी की जाँच हुई। पूरे पेज की पुष्टि बाकी है।")
+                : tr("Only available evidence was checked. The exact page is unverified.",
+                    "केवल उपलब्ध जानकारी की जाँच हुई। पूरे पेज की पुष्टि बाकी है।"), 16, INK, true));
+        }
+        add(page, card);
+        space(page, 12);
+        LinearLayout scope = column();
+        scope.setBackground(shape(WHITE, 18, LINE));
+        pad(scope, 16, 14, 16, 14);
+        add(scope, text(exactIncomplete || checking
+            ? tr("Exact page unverified", "पूरे पेज की पुष्टि नहीं हुई")
+            : tr("Check coverage", "जाँच का दायरा"), 19, warning ? AMBER : INK, true));
+        space(scope, 5);
+        if (scopeOnly) {
+            add(scope, text(tr("Only the site address could be read", "केवल साइट का पता पढ़ा जा सका"), 16, INK, true));
+            space(scope, 5);
+        }
+        if (!pageEvidence.isEmpty()) {
+            space(scope, 5);
+            add(scope, text(pageEvidence, 15, MUTED, false));
+        }
+        if (!homeEvidence.isEmpty()) {
+            space(scope, 8);
+            add(scope, text(homeEvidence, 16, INK, true));
+        }
+        add(page, scope);
         if (animateResult && !checking) {
             animateResult = false;
             if (android.os.Build.VERSION.SDK_INT < 26 || android.animation.ValueAnimator.areAnimatorsEnabled()) {
@@ -1024,8 +1089,8 @@ public final class MainActivity extends Activity {
         space(page, 18);
         add(page, text(tr("What to do next", "अब क्या करें"), 21, INK, true));
         space(page, 4);
-        add(page, text(result == null ? tr("Avoid sharing codes or paying until you can verify the sender.",
-                "भेजने वाले की पुष्टि होने तक कोड साझा न करें और पैसे न भेजें।") : result.advice, 17, MUTED, false));
+        add(page, text(warning ? result.advice : tr("Confirm through the service's official app before paying or sharing codes.",
+                "भुगतान या कोड साझा करने से पहले सेवा के आधिकारिक ऐप में पुष्टि करें।"), 17, warning ? INK : MUTED, false));
         if (checking) {
             space(page, 12);
             LinearLayout progress = row();
@@ -1089,10 +1154,6 @@ public final class MainActivity extends Activity {
         if (!history.isEmpty()) {
             space(page, 6);
             add(page, text(history, 15, MUTED, false));
-        }
-        if (!homeAttempted && !pageEvidence.isEmpty()) {
-            space(page, 8);
-            add(page, text(pageEvidence, 15, MUTED, false));
         }
         if (reviewing) {
             space(page, 10);

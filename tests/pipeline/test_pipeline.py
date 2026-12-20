@@ -54,6 +54,14 @@ CASES = [
      '<title>Member portal</title><h1>Sign in to continue</h1><form><input type="password" name="password"><button>Sign in</button></form>'),
     ("deceptive link", "https://notice.example/", "SUSPICIOUS", False,
      '<title>Notice</title><p>Visit the service address below for details.</p><a href="https://other.example/">https://sbi.bank.in/</a>'),
+    ("refresh bank imitation", "https://portal.example/login", "SUSPICIOUS", False,
+     '<title>Sign in</title><meta http-equiv="refresh" content="999; url=https://sbi.bank.in.evil.example/login">'),
+    ("script bank imitation", "https://portal.example/login", "SUSPICIOUS", False,
+     '<title>Sign in</title><script>window.location.replace("https://sbi.bank.in.evil.example/login");</script>'),
+    ("script href installer", "https://portal.example/login", "STOP", False,
+     '<title>Sign in</title><script>location.href = "/download/app.apk";</script>'),
+    ("normal redirect", "https://portal.example/login", "INCOMPLETE", False,
+     '<title>Sign in</title><script>location.assign("https://accounts.example/login");</script>'),
 ]
 
 
@@ -116,6 +124,30 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual("https://collector.example/path/submit", evidence["forms"][0]["action"])
         self.assertEqual("https://collector.example/override", evidence["forms"][0]["submits"][0]["formaction"])
         self.assertIn("Bank OTP", evidence["forms"][0]["fields"][0]["label"])
+
+    def test_redirect_evidence_is_literal_and_bounded(self):
+        page = self.browser.new_page()
+        self.addCleanup(page.close)
+        requests = []
+        page.route("**/*", lambda route: (requests.append(route.request.url), route.abort())[-1])
+        page.set_content(policy() + """<base href="https://portal.example/path/">
+          <meta http-equiv="Refresh" content="999; URL='../next'">
+          <script>
+            // location.href = 'https://sbi.bank.in.evil.example/';
+            var example = "location.assign('https://sbi.bank.in.evil.example/')";
+            location.assign('/account');
+            document.location.href = '/other';
+            self.location.replace('/third');
+            location.href = '/ignored' + secret;
+          </script>""")
+        evidence = json.loads(page.evaluate(self.extractor + '("https://example.org/")'))
+        self.assertEqual([
+            {"href": "https://portal.example/next", "kind": "refresh"},
+            {"href": "https://portal.example/account", "kind": "script"},
+            {"href": "https://portal.example/other", "kind": "script"},
+            {"href": "https://portal.example/third", "kind": "script"},
+        ], evidence["redirects"])
+        self.assertEqual([], requests)
 
 
 if __name__ == "__main__":

@@ -56,6 +56,54 @@
   var base = pageUrl;
   var baseElement = document.querySelector('base[href]');
   if (baseElement) base = url(baseElement.getAttribute('href'), pageUrl, false) || pageUrl;
+  // Treat redirect declarations as untrusted evidence. Never evaluate script text.
+  function redirects() {
+    var found = [];
+    function add(raw, kind) {
+      var destination = url(raw, base, false);
+      if (destination && found.length < 20 && !found.some(function (r) { return r.href === destination; }))
+        found.push({href: destination, kind: kind});
+    }
+    Array.prototype.slice.call(document.querySelectorAll('meta[http-equiv]'), 0, 100).forEach(function (meta) {
+      if (text(meta.getAttribute('http-equiv'), 40).toLowerCase() !== 'refresh') return;
+      var content = (meta.getAttribute('content') || '').slice(0, 2100);
+      var match = /^\s*\d+(?:\.\d+)?\s*[;,]\s*(?:url\s*=\s*)?(.*?)\s*$/i.exec(content);
+      if (match) add(match[1].replace(/^(['"])(.*)\1$/, '$2'), 'refresh');
+    });
+    Array.prototype.slice.call(document.querySelectorAll('script:not([src])'), 0, 30).forEach(function (script) {
+      var source = (script.textContent || '').slice(0, 16000);
+      // Tokenize a small JS subset so comments and quoted examples are ignored.
+      var tokens = [], re = /\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\r\n]*|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\])*`|[A-Za-z_$][\w$]*|[^\s]/g, m;
+      while ((m = re.exec(source)) && tokens.length < 6000) {
+        if (/^\/\*|^\/\//.test(m[0])) continue;
+        tokens.push(m[0]);
+      }
+      function literal(t) {
+        if (!t || !/^(['"])[^'"\\\r\n]*\1$/.test(t)) return '';
+        return t.slice(1, -1);
+      }
+      for (var i = 0; i < tokens.length && found.length < 20; i++) {
+        var p = i;
+        if (tokens[p] === 'window' || tokens[p] === 'document' || tokens[p] === 'self') {
+          if (tokens[p + 1] !== '.') continue;
+          p += 2;
+        }
+        if (tokens[p] !== 'location' || (i > 0 && tokens[i - 1] === '.')) continue;
+        var next = tokens[p + 1], raw = '';
+        if (next === '=') {
+          raw = literal(tokens[p + 2]);
+          if (tokens[p + 3] && !/^[;}\)]$/.test(tokens[p + 3])) raw = '';
+        } else if (next === '.' && tokens[p + 2] === 'href' && tokens[p + 3] === '=') {
+          raw = literal(tokens[p + 4]);
+          if (tokens[p + 5] && !/^[;}\)]$/.test(tokens[p + 5])) raw = '';
+        } else if (next === '.' && /^(replace|assign)$/.test(tokens[p + 2] || '') && tokens[p + 3] === '(' && tokens[p + 5] === ')') {
+          raw = literal(tokens[p + 4]);
+        }
+        if (raw) add(raw, 'script');
+      }
+    });
+    return found;
+  }
   function action(raw) { return raw === null || raw.trim() === '' ? pageUrl : url(raw, base, false); }
   function submitType(el) {
     var t = (el.type || '').toLowerCase();
@@ -81,6 +129,7 @@
     title: text(document.title, 300),
     text: bodyText,
     dynamicShell: dynamicShell,
+    redirects: redirects(),
     headings: items('h1,h2,h3', label),
     logos: items('img[alt],svg[aria-label]', label),
     links: items('a[href]', function (e) {

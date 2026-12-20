@@ -91,7 +91,7 @@ PY
     "$ADB" shell pm clear in.linkcheck.app >/dev/null
     "$ADB" shell am start -W -n in.linkcheck.app/.MainActivity -a android.intent.action.SEND \
         -t text/plain --es android.intent.extra.TEXT 'https://example.com/app.apk' >/dev/null
-    if wait_text 'Don’t install this file'; then save_screen blocked-apk; fi
+    if wait_text 'Something suspicious found'; then save_screen blocked-apk; fi
     "$ADB" shell am force-stop in.linkcheck.app
     "$ADB" shell am start -W -n in.linkcheck.app/.MainActivity -a android.intent.action.SEND \
         -t text/plain --es android.intent.extra.TEXT 'https://www.ycombinator.com/' >/dev/null
@@ -109,7 +109,7 @@ if [[ ${CAPTURE_SCREENS:-1} == 1 ]]; then capture_screens || echo 'Screenshot co
 if [[ ${CAPTURE_SCREENS:-1} == 1 ]]; then
     output="$ROOT/artifacts/android-smoke"
     mkdir -p "$output"
-    for screen in linkedin-share amazon-share missing-page-share malformed-share; do
+    for screen in linkedin-share amazon-share missing-page-share suspicious-missing-page-share malformed-share; do
         if "$ADB" pull "/sdcard/Android/data/in.linkcheck.app/files/smoke/$screen.png" \
             "$TMP/$screen.png" >/dev/null 2>&1 && [[ -s "$TMP/$screen.png" ]]; then
             cp "$TMP/$screen.png" "$output/$screen.png"

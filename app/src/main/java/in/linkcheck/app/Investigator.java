@@ -307,6 +307,33 @@ public final class Investigator {
                 "पेज पर तुरंत भुगतान का अनुरोध और WhatsApp संपर्क दोनों हैं।",
                 "Confirm the recipient through an independently obtained official contact.",
                 "स्वतंत्र रूप से प्राप्त आधिकारिक संपर्क से प्राप्तकर्ता की पुष्टि करें।");
+            // Redirect declarations are static hints. Check addresses without following them.
+            JSONArray redirects = e.optJSONArray("redirects");
+            if (redirects != null) {
+                Checker.Result warning = null;
+                String destinationHost = "";
+                for (int i = 0; i < Math.min(redirects.length(), 20); i++) {
+                    JSONObject redirect = redirects.optJSONObject(i);
+                    if (redirect == null) continue;
+                    String target = redirect.optString("href", "");
+                    String dest = host(target);
+                    if (dest.isEmpty() || !lower(target).matches("https?://.*")) continue;
+                    Checker.Result check = Checker.quick(target, hi);
+                    if ("STOP".equals(check.level) || "SUSPICIOUS".equals(check.level)) {
+                        if (warning == null || "STOP".equals(check.level)) {
+                            warning = check;
+                            destinationHost = dest;
+                        }
+                        if ("STOP".equals(check.level)) break;
+                    }
+                }
+                if (warning != null) return result(warning.level, hi,
+                    "Suspicious redirect destination", "संदिग्ध रीडायरेक्ट गंतव्य",
+                    "The page declares a redirect to " + destinationHost + ". " + warning.reason,
+                    "पेज " + destinationHost + " पर रीडायरेक्ट घोषित करता है। " + warning.reason,
+                    "Avoid following the redirect. " + warning.advice,
+                    "रीडायरेक्ट न खोलें। " + warning.advice);
+            }
             // A wall or error can contain substantial navigation and marketing text.
             // Check it after the stronger warnings above, before any reviewed result.
             String finalPath = path(finalUrl);

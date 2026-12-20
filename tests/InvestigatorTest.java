@@ -19,6 +19,9 @@ public final class InvestigatorTest {
         count += 2;
     }
     public static void main(String[] args) {
+        check("https://portal.example/login", "{\"title\":\"Sign in\",\"redirects\":[{\"href\":\"https://sbi.bank.in.evil.example/login\",\"kind\":\"refresh\"}]}", "SUSPICIOUS", false);
+        check("https://portal.example/login", "{\"title\":\"Sign in\",\"redirects\":[{\"href\":\"https://portal.example/app.apk\",\"kind\":\"script\"}]}", "STOP", true);
+        check("https://portal.example/login", "{\"title\":\"Sign in\",\"redirects\":[{\"href\":\"https://accounts.example/login\",\"kind\":\"script\"}]}", "INCOMPLETE", false);
         String companyUrl = "https://www.linkedin.com/company/linkedin/";
         JSONObject company = new JSONObject();
         company.put("title", "LinkedIn | LinkedIn");

@@ -20,7 +20,7 @@ pathlib.Path(sys.argv[2]).write_text(s.replace('<manifest ', '<manifest package=
 PY
 "$TOOLS/aapt2" compile --dir "$ROOT/app/src/main/res" -o "$TMP/resources.zip"
 "$TOOLS/aapt2" link -I "$PLATFORM/android.jar" --manifest "$TMP/AndroidManifest.xml" \
-    --min-sdk-version 26 --target-sdk-version 35 --version-code 8 --version-name 0.6.0 \
+    --min-sdk-version 26 --target-sdk-version 35 --version-code 9 --version-name 0.7.0 \
     -A "$ROOT/app/src/main/assets" -o "$TMP/resources.apk" "$TMP/resources.zip"
 find "$ROOT/app/src/main/java" -name '*.java' -print > "$TMP/sources.txt"
 if command -v javac >/dev/null 2>&1; then

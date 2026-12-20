@@ -24,7 +24,7 @@ public final class ScanLog {
     private static final Set<String> STAGES = new HashSet<>(Arrays.asList(
         "START", "VALIDATE", "REPUTATION", "PAGE", "DOMAIN", "FINISH", "CANCEL", "ERROR",
         "SCAN", "INPUT", "QUICK", "DEEP", "REPUTATION_UPDATED", "BROWSER", "ANALYZER",
-        "FINAL", "REDIRECT", "DOMAIN", "PAGE_HOP", "HOMEPAGE", "HOME_BROWSER", "HOME_ANALYZER"
+        "FINAL", "REDIRECT", "DOMAIN", "PAGE_HOP", "HOMEPAGE", "HOME_BROWSER", "HOME_ANALYZER", "FALLBACK", "ROUTE", "VERDICT"
     ));
     private static final Set<String> CODES = new HashSet<>(Arrays.asList(
         "STARTED", "OK", "SKIPPED", "TIMEOUT", "FAILED", "SAFE", "WARNING",
